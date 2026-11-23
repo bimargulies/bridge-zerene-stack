@@ -2,7 +2,7 @@
 
 An Adobe Bridge extension for macOS that prepares focus-stack frames for
 [Zerene Stacker](https://www.zerenesystems.com/cms/stacker). It converts images to TIFF, then either
-stacks a whole folder unattended (**PMax and DMap**) or sets the frames up for you to work on in
+stacks a whole folder in batch (**PMax and DMap**) or sets the frames up for you to work on in
 Zerene's own interface.
 
 This is an independent hobby project. It is not affiliated with or endorsed by Zerene Systems, let
@@ -16,9 +16,10 @@ All the commands appear under **Tools › Zerene Stacker** in Bridge.
 
 Converts all the images in the current Bridge folder to TIFF files in a temporary `TIFF-<timestamp>`
 folder. It leaves out earlier Zerene outputs (files with a `ZS` token in the name). The folder needs
-at least two images. Zerene runs headless through its documented
-[Batch API](https://www.zerenesystems.com/cms/stacker/docs/batchapi) and exits when it is done. The
-folder ends up with two new files:
+at least two images. Zerene then runs through its documented
+[Batch API](https://www.zerenesystems.com/cms/stacker/docs/batchapi). It makes the PMax image, then
+shows its usual contrast threshold dialog for the DMap image. Once you set the threshold and click
+**OK**, Zerene finishes and exits. The folder ends up with two new files:
 
 - `<date-time> ZS PMax.tif`
 - `<date-time> ZS DMap.tif`
@@ -59,7 +60,6 @@ open project yourself. If there is no `zerene` folder, the command says so and s
 
 | Setting                 | Effect                                                                                                                                                                                                     |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DMap contrast threshold | Percentile from 0 to 100 used by auto-stacking. The default is 30.                                                                                                                                         |
 | Set IPTC Description    | Writes the last two components of the stack path, such as `2026-11-14/stack-021`, to the IPTC Caption-Abstract and XMP `dc:description`. Needs `exiftool`; without it, the step is skipped. On by default. |
 | Ask each time           | Shows this dialog at the start of each auto-stack run. On by default.                                                                                                                                      |
 | DNG converter           | Optional external converter, described below. Empty means Photoshop.                                                                                                                                       |
@@ -117,7 +117,8 @@ to a single ES5 `.jsx` file.
 3. **Stack**: write a Zerene batch script (`ZereneStackerBatchScript` XML) and a small shell script
    to a temp folder, then run them detached. The shell script launches Zerene with the command saved
    in `~/Library/Preferences/ZereneStacker/zerenstk.launchcmd` plus
-   `-noSplashScreen -exitOnBatchScriptCompletion -runMinimized -batchScript <file>`.
+   `-noSplashScreen -exitOnBatchScriptCompletion -batchScript <file>`. Zerene stays visible so that
+   you can answer its DMap contrast threshold dialog.
 4. **Tidy**: when Zerene exits, set the description if enabled, copy the frames' crop (see above),
    move the `ZS PMax` and `ZS DMap`
    outputs up into the stack folder, and delete the `TIFF-<timestamp>` folder. The folder is deleted
@@ -129,8 +130,7 @@ Background steps, including Zerene's console output, are logged to
 
 ### What it relies on in Zerene
 
-From the Batch API page: `-batchScript`, `-exitOnBatchScriptCompletion`, `-runMinimized`,
-`-noSplashScreen`, a folder as `<Source>`, `ProjectDispositionCode` 101 (temporary project),
+From the Batch API page: `-batchScript`, `-exitOnBatchScriptCompletion`, `-noSplashScreen`, a folder as `<Source>`, `ProjectDispositionCode` 101 (temporary project),
 `OutputImageDispositionCode` 2 (save in the source folder), `TaskIndicatorCode` 1 (PMax), and
 per-task `<Preferences>`.
 
@@ -139,10 +139,6 @@ Found by experiment (not in the docs page, so worth checking if you are a Zerene
 - `TaskIndicatorCode` **2** is _Align and Stack All (DMap)_.
 - `SaveImage.FileType=tif`, `SaveImage.BitsPerColor=16` and `SaveImage.CompressionType=LZW` work as
   task preferences.
-- Without `DepthMapControl.UseFixedContrastThresholdPercentile=true` and
-  `DepthMapControl.ContrastThresholdPercentile=<n>` a DMap task stops to ask for the contrast
-  threshold, which defeats unattended use. These are set per task and are not written back to
-  `zerenstk.cfg`.
 
 ## Requirements
 

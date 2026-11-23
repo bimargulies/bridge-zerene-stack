@@ -2,7 +2,7 @@
 
 ## Goal
 An Adobe Bridge extension: from the current Bridge folder, convert the images to TIFFs with Photoshop,
-run **Zerene Stacker** headless (PMax + DMap, 16-bit LZW TIFF) through its Batch API, save the two
+run **Zerene Stacker** (PMax + DMap, 16-bit LZW TIFF) through its Batch API, with the user answering its DMap threshold dialog, save the two
 outputs in the stack folder, then delete the temporary TIFF folder. Written in TypeScript. Owner:
 Benson Margulies. This repo was split out of `~/work/bridge-load-align` (the sibling project that does
 Load Files into Layers + Auto-Align + Auto-Blend inside Photoshop); that repo no longer has any Zerene
@@ -38,7 +38,8 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
   - `autoStackInZerene(stackDir, tiffDir, stamp)`: writes batch XML + a `/bin/sh` runner into
     `Folder.temp` and starts the runner detached (`... &`). The runner launches Zerene using
     `~/Library/Preferences/ZereneStacker/zerenstk.launchcmd` (Zerene rewrites it on every normal
-    launch) plus `-noSplashScreen -exitOnBatchScriptCompletion -runMinimized -batchScript`, then moves
+    launch) plus `-noSplashScreen -exitOnBatchScriptCompletion -batchScript` (not `-runMinimized`, so the
+    DMap threshold dialog is visible), then moves
     the `ZS PMax`/`ZS DMap` tifs into the stack folder, `rm -rf`s the TIFF dir only if both exist and
     its name starts with `TIFF-`, posts a notification, and logs to
     `~/Library/Logs/BridgeZereneStack.log`.
@@ -54,7 +55,7 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
     frames DNG, `startDngConverter` runs it detached and `pollDngConverter` watches for a `.done` file
     via `app.scheduleTask`. Any failure removes its TIFFs and falls back to `convertWithPhotoshop` for
     the whole set, so a stack never mixes renderers.
-  - `zereneTaskXml(code)`, `DMAP_CONTRAST_PERCENTILE` (30), `shq`, `xmlEsc`, `writeTextFile`.
+  - `zereneTaskXml(code)`, `shq`, `xmlEsc`, `writeTextFile`.
 - `src/globals.d.ts` — minimal ambient types for Bridge/BridgeTalk/File/Folder.
 - `scripts/install.mjs` — copies `dist/ZereneStack.jsx` to every
   `~/Library/Application Support/Adobe/Bridge*/Startup Scripts/`.
@@ -71,10 +72,8 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
 - Task preferences that work: `SaveImage.FileType=tif`, `SaveImage.BitsPerColor=16`,
   `SaveImage.CompressionType=LZW` (Zerene's log shows "LZW selected", 48 pixel bits). They are not
   persisted to `zerenstk.cfg`.
-- **DMap prompts for a contrast threshold unless** `DepthMapControl.UseFixedContrastThresholdPercentile=true`
-  and `DepthMapControl.ContrastThresholdPercentile=<n>` are set on the DMap task (default 30). Other
-  keys seen in the jar: `ContrastThresholdLevel`, `UseFixedContrastThresholdLevel`, `EstimationRadius`,
-  `SmoothingRadius`, `UsedPixelFractionThreshold`, `SaveDepthMapImage`, `SaveUsedPixelImages`.
+- A DMap task shows Zerene's "Set contrast threshold" dialog. This is intentional: Benson decided on
+  2026-11-23 that a fixed threshold is wrong, so do not set `DepthMapControl.UseFixedContrastThresholdPercentile`.
 - Zerene output names: `<yyyy-mm-dd-hh.mm.ss> ZS PMax.tif` / `... ZS DMap.tif`. A stack folder looks
   like `~/Bridge/New/<date>/stack-NNN/` holding DNGs (Benson's older stacks used a `TIFF` subfolder).
 - Zerene logs: `~/Library/Preferences/ZereneStacker/LastNormalLog.txt`, written only on exit.
@@ -103,10 +102,10 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
   escapes in the probe text arrive literally; use `String.fromCharCode(10)`.
 - The tool shell cannot list Bridge's temp folder (`.../T/TemporaryItems`, EPERM); read it from inside
   Bridge instead.
-- Headless Zerene by hand: `CMD=$(cat ~/Library/Preferences/ZereneStacker/zerenstk.launchcmd)` then
-  `sh -c "$CMD -noSplashScreen -exitOnBatchScriptCompletion -runMinimized -batchScript x.xml </dev/null
-  >/dev/null 2>&1"`. If a dialog ever appears in this mode the run hangs invisibly; always use a timeout
-  when testing. Check whether the user's own Zerene is running first (`pgrep -f stacker.gui.MainFrame`)
+- Batch Zerene by hand: `CMD=$(cat ~/Library/Preferences/ZereneStacker/zerenstk.launchcmd)` then
+  `sh -c "$CMD -noSplashScreen -exitOnBatchScriptCompletion -batchScript x.xml </dev/null
+  >/dev/null 2>&1"`. The DMap dialog waits for a person and appears on Benson's screen, so always use a
+  timeout when testing. Check whether the user's own Zerene is running first (`pgrep -f stacker.gui.MainFrame`)
   and never kill it.
 - Restart Bridge after `pnpm run install-ext`: quit via
   `osascript -e 'tell application "Adobe Bridge 2027" to quit'`, then `open -a "Adobe Bridge 2027"`.
@@ -119,17 +118,7 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
   (PMax + DMap)".
 
 ## Status
-- Works end to end on Benson's real stacks (verified by Benson after the line-ending and DMap-threshold
-  fixes). The DMap threshold fix was tested headless on a copy and is installed; Benson had not yet
-  re-run it from the menu at the time of the split.
-- **NEXT (agreed with Benson, option 3):** make the DMap contrast percentile controllable.
-  - A ScriptUI dialog (`new Window("dialog")`) shown at the start of each run, prefilled with the last
-    value, with an "Ask each time" checkbox; Cancel aborts the run.
-  - Persist settings in a small JSON file, e.g. `~/Library/Application Support/Adobe/BridgeZereneStack.json`
-    (read on each run, default 30); do not rely on Bridge's own preferences store.
-  - Optionally a separate "Zerene Settings..." menu item that opens the same dialog and saves.
-  - Ask Benson which other settings belong in the dialog (ideas: estimation radius, smoothing radius,
-    PMax/DMap choice, keep-the-TIFF-folder option). ScriptUI in Bridge 2027 is untried.
+- Works end to end on Benson's real DNG stacks. Batch runs leave the DMap threshold to Zerene's dialog.
 - Possible later: batch several stack folders into one Zerene launch (one JVM startup for many
   stacks); a Windows port; saved Zerene batch scripts instead of the generated XML.
 - Leftover `TIFF-20261115-*` test folders in `~/Bridge/New/2026-11-14/stack-021` are safe for Benson

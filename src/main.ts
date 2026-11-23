@@ -1,5 +1,5 @@
 // Bridge startup script: adds a Tools > Zerene Stacker submenu.
-// Converts the current Bridge folder to TIFFs with Photoshop, runs Zerene Stacker headless via its
+// Converts the current Bridge folder to TIFFs with Photoshop, runs Zerene Stacker via its
 // documented Batch API (PMax + DMap, 16-bit LZW TIFF), and saves the outputs in the folder.
 
 /**
@@ -100,11 +100,7 @@ function writeTextFile(path: string, text: string): void {
   f.close();
 }
 
-// DMap contrast threshold, as a percentile. Without a fixed value Zerene stops to ask (default 30).
-const DEFAULT_PERCENTILE = 30;
-
 interface Settings {
-  percentile: number;
   askEachTime: boolean;
   addDescription: boolean;
   /** Optional external DNG-to-TIFF executable. Empty means convert with Photoshop. */
@@ -128,7 +124,7 @@ function trimStr(v: string): string { return v.replace(/^\s+|\s+$/g, ""); }
 
 function loadSettings(): Settings {
   const s: Settings = {
-    percentile: DEFAULT_PERCENTILE, askEachTime: true, addDescription: true, dngConverter: "", dngProfile: ""
+    askEachTime: true, addDescription: true, dngConverter: "", dngProfile: ""
   };
   try {
     const f = new File(SETTINGS_PATH);
@@ -136,11 +132,6 @@ function loadSettings(): Settings {
     if (f.exists && f.open("r")) {
       const text = f.read();
       f.close();
-      const p = /"percentile"\s*:\s*([0-9.eE+-]+)/.exec(text);
-      if (p) {
-        const v = parseFloat(p[1]);
-        if (v >= 0 && v <= 100) { s.percentile = v; }
-      }
       const a = /"askEachTime"\s*:\s*(true|false)/.exec(text);
       if (a) { s.askEachTime = a[1] === "true"; }
       const d = /"addDescription"\s*:\s*(true|false)/.exec(text);
@@ -154,7 +145,7 @@ function loadSettings(): Settings {
 
 function saveSettings(s: Settings): void {
   writeTextFile(SETTINGS_PATH,
-    '{\n  "percentile": ' + s.percentile + ',\n  "askEachTime": ' + (s.askEachTime ? "true" : "false") +
+    '{\n  "askEachTime": ' + (s.askEachTime ? "true" : "false") +
     ',\n  "addDescription": ' + (s.addDescription ? "true" : "false") +
     ',\n  "dngConverter": ' + jsonStr(s.dngConverter) + ',\n  "dngProfile": ' + jsonStr(s.dngProfile) + '\n}\n');
 }
@@ -164,11 +155,6 @@ function showSettingsDialog(cur: Settings, okLabel: string): Settings | null {
   const w: any = new Window("dialog", "Zerene Stacker settings");
   w.orientation = "column";
   w.alignChildren = "left";
-  const row = w.add("group");
-  row.add("statictext", undefined, "DMap contrast threshold (percentile, 0-100):");
-  const field = row.add("edittext", undefined, String(cur.percentile));
-  field.characters = 6;
-  field.active = true;
   const desc = w.add("checkbox", undefined, "Set IPTC Description to DATE/stack-nnn (needs exiftool)");
   desc.value = cur.addDescription;
   const ask = w.add("checkbox", undefined, "Ask each time");
@@ -186,14 +172,11 @@ function showSettingsDialog(cur: Settings, okLabel: string): Settings | null {
   // Close explicitly: the implicit close of "ok"/"cancel" buttons left the dialog on screen in Bridge.
   let result: Settings | null = null;
   okBtn.onClick = function () {
-    const typed = trimStr(field.text);
-    const v = typed === "" ? NaN : Number(typed);  // Number, not parseFloat: reject "30abc"
-    if (isNaN(v) || v < 0 || v > 100) { alert("Enter a number between 0 and 100."); return; }
     const dngConverter = trimStr(conv.text);
     const dngProfile = trimStr(prof.text);
     if (dngConverter !== "" && !fileAt(dngConverter).exists) { alert("DNG converter not found:\n" + dngConverter); return; }
     if (dngProfile !== "" && !fileAt(dngProfile).exists) { alert("Camera profile not found:\n" + dngProfile); return; }
-    result = { percentile: v, askEachTime: !!ask.value, addDescription: !!desc.value, dngConverter: dngConverter, dngProfile: dngProfile };
+    result = { askEachTime: !!ask.value, addDescription: !!desc.value, dngConverter: dngConverter, dngProfile: dngProfile };
     w.close(1);
   };
   cancelBtn.onClick = function () { w.close(0); };
@@ -472,19 +455,17 @@ function convertToTiffs(files: string[], tiffDir: string, s: Settings, onDone: (
   startDngConverter(inputs, files, tiffDir, s, onDone, onFail);
 }
 
-/** One Zerene batch task: save 16-bit LZW TIFF. Task codes: 1 = Align+Stack All (PMax), 2 = (DMap). */
-function zereneTaskXml(code: number, percentile: number): string {
-  const dmap = code === 2
-    ? '              <DepthMapControl.UseFixedContrastThresholdPercentile value="true" />\n' +
-      '              <DepthMapControl.ContrastThresholdPercentile value="' + percentile.toFixed(1) + '" />\n'
-    : "";
+/**
+ * One Zerene batch task: save 16-bit LZW TIFF. Task codes: 1 = Align+Stack All (PMax), 2 = (DMap).
+ * No DMap threshold is set, so Zerene shows its own contrast threshold dialog during the DMap task.
+ */
+function zereneTaskXml(code: number): string {
   return '          <Task>\n' +
     '            <OutputImageDispositionCode value="2" />\n' +
     '            <Preferences>\n' +
     '              <SaveImage.FileType value="tif" />\n' +
     '              <SaveImage.BitsPerColor value="16" />\n' +
     '              <SaveImage.CompressionType value="LZW" />\n' +
-    dmap +
     '            </Preferences>\n' +
     '            <TaskIndicatorCode value="' + code + '" />\n' +
     '          </Task>\n';
@@ -545,12 +526,12 @@ function cropLines(frames: string[]): string[] {
 }
 
 /**
- * Run Zerene headless on tiffDir (PMax then DMap, 16-bit LZW TIFFs), wait for it to exit, then
+ * Run a Zerene batch on tiffDir (PMax then DMap, 16-bit LZW TIFFs), wait for it to exit, then
  * move both outputs up into stackDir and delete tiffDir. Runs as a detached shell script so
  * Bridge's UI is not blocked. tiffDir is only deleted if both outputs were produced.
  */
 function autoStackInZerene(
-  stackDir: string, tiffDir: string, stamp: string, percentile: number, addDescription: boolean, frames: string[]
+  stackDir: string, tiffDir: string, stamp: string, addDescription: boolean, frames: string[]
 ): void {
   const cfg = new File("~/Library/Preferences/ZereneStacker/zerenstk.launchcmd");
   cfg.encoding = "UTF-8";
@@ -565,7 +546,7 @@ function autoStackInZerene(
     '<?xml version="1.0" encoding="UTF-8"?>\n<ZereneStackerBatchScript>\n  <BatchQueue>\n    <Batches length="1">\n' +
     '      <Batch>\n        <Sources length="1">\n          <Source value="' + xmlEsc(tiffDir) + '" />\n' +
     '        </Sources>\n        <ProjectDispositionCode value="101" />\n        <Tasks length="2">\n' +
-    zereneTaskXml(1, percentile) + zereneTaskXml(2, percentile) +
+    zereneTaskXml(1) + zereneTaskXml(2) +
     '        </Tasks>\n      </Batch>\n    </Batches>\n  </BatchQueue>\n</ZereneStackerBatchScript>\n');
 
   // Description: the last two path components of the stack folder, e.g. "2026-11-14/stack-021".
@@ -581,7 +562,8 @@ function autoStackInZerene(
     "DIR=" + shq(tiffDir),
     // Safety: only ever delete a folder this tool created.
     'case "$(basename "$DIR")" in TIFF-*) ;; *) exit 1;; esac',
-    cmd + " -noSplashScreen -exitOnBatchScriptCompletion -runMinimized -batchScript " + shq(xmlPath) +
+    // Not -runMinimized: the user must be able to see and answer Zerene's DMap threshold dialog.
+    cmd + " -noSplashScreen -exitOnBatchScriptCompletion -batchScript " + shq(xmlPath) +
       " </dev/null",
     "ZST=$?",
     'echo "zerene exit status: $ZST"',
@@ -654,7 +636,7 @@ function convertFolderNow(settings: Settings): void {
   convertToTiffs(files, tiffDir, settings, function () {
     // Partial conversion failures continue, but one frame is not a stack.
     if (countTiffs(tiffDir) < 2) { alert("Fewer than two frames were converted, so nothing was stacked:\n" + tiffDir); return; }
-    autoStackInZerene(stackDir, tiffDir, stamp, settings.percentile, settings.addDescription, files);
+    autoStackInZerene(stackDir, tiffDir, stamp, settings.addDescription, files);
   }, function () { removeEmptyDir(tiffDir); });
 }
 
