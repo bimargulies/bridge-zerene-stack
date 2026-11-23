@@ -33,6 +33,17 @@ function convertToTiffSide(paths: string[], tiffDir: string): string {
           failed.push(paths[i] + " (same name as a frame already converted)");
           continue;
         }
+        // open() on a file that is already open returns that document, and the close below would discard its edits.
+        let alreadyOpen = false;
+        for (let j = 0; j < A.documents.length; j++) {
+          try {
+            if (A.documents[j].fullName.fsName.toLowerCase() === src.fsName.toLowerCase()) { alreadyOpen = true; break; }
+          } catch (e3) { /* a never-saved document has no path */ }
+        }
+        if (alreadyOpen) {
+          failed.push(paths[i] + " (open in Photoshop; close it and retry)");
+          continue;
+        }
         doc = A.open(src);
         const opts = new TSO();
         opts.imageCompression = IC.TIFFLZW;
@@ -121,6 +132,7 @@ function loadSettings(): Settings {
   };
   try {
     const f = new File(SETTINGS_PATH);
+    f.encoding = "UTF-8";  // saveSettings writes UTF-8; the default would garble non-ASCII paths
     if (f.exists && f.open("r")) {
       const text = f.read();
       f.close();
@@ -197,6 +209,11 @@ function notifyCmd(msg: string): string {
   return "osascript -e 'display notification \"" + msg + "\" with title \"Zerene Stacker\"'";
 }
 
+/** Remove a folder this tool created, only if nothing was written to it. */
+function removeEmptyDir(dir: string): void {
+  app.system("/bin/rmdir " + shq(dir) + " >/dev/null 2>&1");
+}
+
 /** Convert with Photoshop, then call onDone. Partial failures are reported and the run continues. */
 function convertWithPhotoshop(files: string[], tiffDir: string, onDone: () => void, onFail?: () => void): void {
   if (Number(app.system("/bin/mkdir -p " + shq(tiffDir))) !== 0) { alert("Could not create " + tiffDir); return; }
@@ -204,8 +221,10 @@ function convertWithPhotoshop(files: string[], tiffDir: string, onDone: () => vo
   bt.target = "photoshop";
   bt.body = "(" + convertToTiffSide.toString() + ")(" + (files as any).toSource() + ", " +
     (tiffDir as any).toSource() + ");";
-  bt.onError = function (m) { alert("Photoshop error:\n" + m.body); if (onFail) { onFail(); } };
+  let replied = false;
+  bt.onError = function (m) { replied = true; alert("Photoshop error:\n" + m.body); if (onFail) { onFail(); } };
   bt.onResult = function (m) {
+    replied = true;
     try {
       if (m.body.indexOf("ERR:") === 0) {
         alert("TIFF conversion failed:\n" + m.body);
@@ -222,7 +241,11 @@ function convertWithPhotoshop(files: string[], tiffDir: string, onDone: () => vo
     }
   };
   if (!BridgeTalk.isRunning("photoshop")) { BridgeTalk.launch("photoshop"); }
-  bt.send(3600);
+  // With no Photoshop to answer, neither callback ever fires.
+  if (!bt.send(3600) && !replied && !BridgeTalk.isRunning("photoshop")) {
+    alert("Could not reach Photoshop, so nothing was converted.");
+    if (onFail) { onFail(); }
+  }
 }
 
 /**
@@ -253,15 +276,17 @@ function noteConverterFallback(reason: string): void {
   app.system("/bin/sh -c " + shq(line) + " >/dev/null 2>&1 &");
 }
 
-interface DngProgress { win: any; bar: any; label: any; total: number; }
+interface DngProgress { win: any; bar: any; label: any; cancelBtn: any; total: number; }
 interface DngJob {
-  donePath: string; files: string[]; tiffDir: string; onDone: () => void; onFail?: () => void; progress: DngProgress | null;
+  donePath: string; pidPath: string; shPath: string; files: string[]; tiffDir: string;
+  onDone: () => void; onFail?: () => void; progress: DngProgress | null;
+  startedAt: number; ticks: number; cancelled: boolean;
 }
 const dngJobs: { [id: string]: DngJob } = {};
 let dngJobCounter = 0;
 
 /** Non-modal progress window. Purely cosmetic: a UI failure here must never stop the conversion. */
-function openDngProgress(total: number): DngProgress | null {
+function openDngProgress(total: number, onCancel: () => void): DngProgress | null {
   try {
     const win: any = new Window("palette", "Zerene Stacker");
     win.orientation = "column";
@@ -271,26 +296,34 @@ function openDngProgress(total: number): DngProgress | null {
     bar.preferredSize = [360, 14];
     const label = win.add("statictext", undefined, "0 of " + total + " TIFFs written");
     label.characters = 30;
+    const cancelBtn = win.add("button", undefined, "Cancel");
+    cancelBtn.alignment = "right";
+    cancelBtn.onClick = onCancel;
     win.show();
-    return { win: win, bar: bar, label: label, total: total };
+    return { win: win, bar: bar, label: label, cancelBtn: cancelBtn, total: total };
   } catch (e) {
     return null;
   }
+}
+
+/** Number of visible .tif files in dir. */
+function countTiffs(dir: string): number {
+  const all = folderAt(dir).getFiles();
+  let n = 0;
+  for (let i = 0; i < all.length; i++) {
+    const nm = decodeURI(all[i].name);
+    if (all[i] instanceof File && /\.tif$/i.test(nm) && nm.charAt(0) !== ".") { n++; }
+  }
+  return n;
 }
 
 /** Show how many TIFFs have appeared in tiffDir. */
 function updateDngProgress(p: DngProgress | null, tiffDir: string): void {
   if (!p) { return; }
   try {
-    const all = folderAt(tiffDir).getFiles();
-    let n = 0;
-    for (let i = 0; i < all.length; i++) {
-      const nm = decodeURI(all[i].name);
-      if (all[i] instanceof File && /\.tif$/i.test(nm) && nm.charAt(0) !== ".") { n++; }
-    }
-    n = Math.min(n, p.total);
+    const n = Math.min(countTiffs(tiffDir), p.total);
     p.bar.value = n;
-    p.label.text = n + " of " + p.total + " TIFFs written";
+    if (p.cancelBtn.enabled) { p.label.text = n + " of " + p.total + " TIFFs written"; }
     p.win.update();
   } catch (e) { /* cosmetic */ }
 }
@@ -313,6 +346,7 @@ function startDngConverter(
   const tmp = Folder.temp.fsName;
   const shPath = tmp + "/zs-dng-" + id + ".sh";
   const donePath = tmp + "/zs-dng-" + id + ".done";
+  const pidPath = tmp + "/zs-dng-" + id + ".pid";
   const quoted: string[] = [];
   for (let i = 0; i < inputs.length; i++) { quoted.push(shq(inputs[i])); }
   const profile = s.dngProfile === "" ? "" : " -dcp " + shq(fileAt(s.dngProfile).fsName);
@@ -322,21 +356,72 @@ function startDngConverter(
     'echo "=== $(date) DNG converter start (' + inputs.length + ' files)"',
     "OUT=" + shq(tiffDir),
     "DONE=" + shq(donePath),
+    "PIDF=" + shq(pidPath),
     'mkdir -p "$OUT"',
-    shq(fileAt(s.dngConverter).fsName) + profile + ' -out "$OUT" ' + quoted.join(" ") + " </dev/null",
+    shq(fileAt(s.dngConverter).fsName) + profile + ' -out "$OUT" ' + quoted.join(" ") + " </dev/null &",
+    "CPID=$!",
+    // Lets Bridge tell a dead runner from a slow conversion, and stop the converter on Cancel.
+    'printf "%s %s\\n" "$$" "$CPID" > "$PIDF.tmp" && mv "$PIDF.tmp" "$PIDF"',
+    'wait "$CPID"',
     "ST=$?",
     'N=$(ls "$OUT"/*.tif 2>/dev/null | wc -l | tr -d " ")',
     'if [ "$ST" = 0 ] && [ "$N" = "' + inputs.length + '" ]; then R=ok; else R=failed; rm -f "$OUT"/*.tif; fi',
     'echo "DNG converter: $R (status $ST, $N TIFFs)"',
     'printf %s "$R" > "$DONE.tmp" && mv "$DONE.tmp" "$DONE"',
-    'rm -f "$0"',
+    'rm -f "$0" "$PIDF"',
     ""
   ].join("\n"));
-  dngJobs[id] = {
-    donePath: donePath, files: files, tiffDir: tiffDir, onDone: onDone, onFail: onFail, progress: openDngProgress(inputs.length)
+  const job: DngJob = {
+    donePath: donePath, pidPath: pidPath, shPath: shPath, files: files, tiffDir: tiffDir,
+    onDone: onDone, onFail: onFail, progress: null, startedAt: new Date().getTime(), ticks: 0, cancelled: false
   };
+  job.progress = openDngProgress(inputs.length, function () { cancelDngJob(job); });
+  dngJobs[id] = job;
   app.system("/bin/sh " + shq(shPath) + " >/dev/null 2>&1 &");
   app.scheduleTask('pollDngConverter("' + id + '")', 500, false);
+}
+
+/** Signal the converter, but only if that pid is still the runner's child or a command writing to this job's folder. */
+function signalConverter(job: DngJob, signal: string): void {
+  const line = "read -r R C < " + shq(job.pidPath) + ' && { [ "$(ps -o ppid= -p "$C" | tr -d " ")" = "$R" ] || ' +
+    'ps -ww -p "$C" -o command= | grep -qF -- ' + shq(job.tiffDir) + "; } && kill -" + signal + ' "$C"';
+  app.system("/bin/sh -c " + shq(line) + " >/dev/null 2>&1");
+}
+
+/** Whether the job's runner script is still running. It gets 30 seconds to record its pid. */
+function dngRunnerAlive(job: DngJob): boolean {
+  if (!new File(job.pidPath).exists) { return new Date().getTime() - job.startedAt < 30000; }
+  const line = "read -r R _ < " + shq(job.pidPath) + ' && ps -ww -p "$R" -o command= | grep -qF -- ' + shq(job.shPath);
+  return Number(app.system("/bin/sh -c " + shq(line) + " >/dev/null 2>&1")) === 0;
+}
+
+function cancelDngJob(job: DngJob): void {
+  if (job.cancelled) { return; }
+  job.cancelled = true;
+  job.ticks = 0;
+  if (job.progress) {
+    try {
+      job.progress.cancelBtn.enabled = false;
+      job.progress.label.text = "Cancelling...";
+    } catch (e) { /* cosmetic */ }
+  }
+  signalConverter(job, "TERM");
+}
+
+/** Remove the job's TIFFs. Its output folder is always one this run created, so they are all from this job. */
+function clearDngOutput(job: DngJob): void {
+  app.system("/bin/rm -f " + shq(job.tiffDir) + "/*.tif");
+}
+
+/** After a failure: stop on Cancel, otherwise convert the whole set with Photoshop. */
+function dngJobFailed(job: DngJob, reason: string): void {
+  if (job.cancelled) {
+    clearDngOutput(job);
+    if (job.onFail) { job.onFail(); }
+    return;
+  }
+  noteConverterFallback(reason);
+  convertWithPhotoshop(job.files, job.tiffDir, job.onDone, job.onFail);
 }
 
 function pollDngConverter(id: string): void {
@@ -345,6 +430,21 @@ function pollDngConverter(id: string): void {
   const f = new File(job.donePath);
   if (!f.exists) {
     updateDngProgress(job.progress, job.tiffDir);
+    job.ticks++;
+    if (job.ticks % 10 === 0) {  // every 5 seconds
+      if (job.cancelled) { signalConverter(job, "KILL"); }  // it ignored TERM
+      // Check for the result again: the runner exits right after writing it.
+      if (!dngRunnerAlive(job) && !new File(job.donePath).exists) {
+        closeDngProgress(job.progress);
+        delete dngJobs[id];
+        signalConverter(job, "KILL");  // an orphan must not keep writing into the Photoshop fallback's folder
+        clearDngOutput(job);
+        new File(job.pidPath).remove();
+        new File(job.shPath).remove();
+        dngJobFailed(job, "the DNG converter stopped unexpectedly");
+        return;
+      }
+    }
     app.scheduleTask('pollDngConverter("' + id + '")', 500, false);
     return;
   }
@@ -353,12 +453,11 @@ function pollDngConverter(id: string): void {
   if (f.open("r")) { status = f.read(); f.close(); }
   f.remove();
   delete dngJobs[id];
-  if (status === "ok") {
+  if (status === "ok" && !job.cancelled) {
     try { job.onDone(); } catch (e) { alert("Could not start Zerene: " + e); }
     return;
   }
-  noteConverterFallback("the DNG converter failed, see the log");
-  convertWithPhotoshop(job.files, job.tiffDir, job.onDone, job.onFail);
+  dngJobFailed(job, "the DNG converter failed, see the log");
 }
 
 /** Convert with the configured DNG converter when it can handle these files, otherwise with Photoshop. */
@@ -454,6 +553,7 @@ function autoStackInZerene(
   stackDir: string, tiffDir: string, stamp: string, percentile: number, addDescription: boolean, frames: string[]
 ): void {
   const cfg = new File("~/Library/Preferences/ZereneStacker/zerenstk.launchcmd");
+  cfg.encoding = "UTF-8";
   let cmd = "";
   if (cfg.exists && cfg.open("r")) { cmd = cfg.read().replace(/[\r\n]+$/, ""); cfg.close(); }
   if (cmd === "") { alert("Zerene's launch command file was not found; start Zerene once normally, then retry."); return; }
@@ -524,13 +624,17 @@ function convertFolderAndAutoStack(): void {
   }
   // Let the dialog finish closing and repaint before the work below blocks Bridge's UI thread.
   // Exceptions in a scheduled task vanish silently, so report them here.
-  app.scheduleTask("try { convertFolderNow(" + settings.percentile + ", " + settings.addDescription +
+  // Pass the settings themselves: re-reading the file would lose the dialog's values if saving them failed.
+  app.scheduleTask("try { convertFolderNow(" + (settings as any).toSource() +
     '); } catch (e) { alert("Zerene Stacker: " + e); }', 300, false);
 }
 
-function convertFolderNow(percentile: number, addDescription: boolean): void {
+function convertFolderNow(settings: Settings): void {
   const dir = app.document.presentationPath;
-  const folder = new Folder(dir);
+  // Literal path first (the constructor decodes %XX), then as given in case Bridge returned it encoded.
+  let folder = folderAt(dir);
+  if (!folder.exists) { folder = new Folder(dir); }
+  if (!folder.exists) { alert("The current Bridge view is not a folder on disk:\n" + dir); return; }
   const files: string[] = [];
   const all = folder.getFiles();
   for (let i = 0; i < all.length; i++) {
@@ -546,9 +650,12 @@ function convertFolderNow(percentile: number, addDescription: boolean): void {
     p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
   const tiffDir = folder.fsName + "/TIFF-" + stamp;
 
-  convertToTiffs(files, tiffDir, loadSettings(), function () {
-    autoStackInZerene(folder.fsName, tiffDir, stamp, percentile, addDescription, files);
-  });
+  const stackDir = folder.fsName;
+  convertToTiffs(files, tiffDir, settings, function () {
+    // Partial conversion failures continue, but one frame is not a stack.
+    if (countTiffs(tiffDir) < 2) { alert("Fewer than two frames were converted, so nothing was stacked:\n" + tiffDir); return; }
+    autoStackInZerene(stackDir, tiffDir, stamp, settings.percentile, settings.addDescription, files);
+  }, function () { removeEmptyDir(tiffDir); });
 }
 
 /** Shell snippet stamping the TIFFs in dir with a description, via exiftool if installed. "" if no description. */
@@ -566,6 +673,7 @@ function describeTiffsCmd(dir: string, description: string): string {
  */
 function launchZerene(dir: string, description: string, frames?: string[]): void {
   const cfg = new File("~/Library/Preferences/ZereneStacker/zerenstk.launchcmd");
+  cfg.encoding = "UTF-8";
   let cmd = "";
   if (cfg.exists && cfg.open("r")) { cmd = cfg.read().replace(/[\r\n]+$/, ""); cfg.close(); }
   if (cmd === "") { alert("Zerene's launch command file was not found; start Zerene once normally, then retry."); return; }
@@ -607,15 +715,19 @@ function openSelectionInZerene(): void {
   try { sel = app.document.selections; } catch (e) { sel = []; }
   if (!sel || sel.length === 0) { alert("Nothing is selected. Select at least two image files in Bridge first."); return; }
   const files: string[] = [];
+  const outputs: string[] = [];
   let parent = "";
   for (let i = 0; i < sel.length; i++) {
     const f = sel[i].spec;
-    if (f instanceof File && IMAGE_EXT.test(decodeURI(f.name))) {
+    const nm = f instanceof File ? decodeURI(f.name) : "";
+    if (IMAGE_EXT.test(nm)) {
+      if (ZERENE_OUTPUT.test(nm)) { outputs.push(nm); continue; }
       files.push(f.fsName);
       if (parent === "") { parent = f.parent.fsName; }
     }
   }
-  if (files.length < 2) { alert("Select at least two image files in Bridge first."); return; }
+  if (files.length < 2) { alert("Select at least two image files in Bridge first. Zerene outputs do not count as frames."); return; }
+  if (outputs.length > 0) { alert("Skipping Zerene outputs:\n" + outputs.join("\n")); }
   const tiffDir = parent + "/zerene";
   // Same as the full automation: last two components of the stack folder, e.g. "2026-11-14/stack-021".
   const pparts = parent.split("/");
@@ -626,17 +738,18 @@ function openSelectionInZerene(): void {
     if (choice === "cancel") { return; }
     if (choice === "use") {
       // Earlier Zerene outputs in this folder are results, not frames: leave them out of the project.
+      // Anything else visible (a JPEG output, say) also forces an explicit list, or Zerene would load it as a frame.
       const have: string[] = [];
-      let skippedOutputs = 0;
+      let leftOut = 0;
       const all = existing.getFiles();
       for (let i = 0; i < all.length; i++) {
         const nm = decodeURI(all[i].name);
-        if (all[i] instanceof File && /\.tiff?$/i.test(nm) && nm.charAt(0) !== ".") {
-          if (ZERENE_OUTPUT.test(nm)) { skippedOutputs++; } else { have.push(all[i].fsName); }
+        if (all[i] instanceof File && nm.charAt(0) !== ".") {
+          if (/\.tiff?$/i.test(nm) && !ZERENE_OUTPUT.test(nm)) { have.push(all[i].fsName); } else { leftOut++; }
         }
       }
       if (have.length === 0) { alert("No source TIFF files in " + existing.fsName); return; }
-      launchZerene(existing.fsName, "", skippedOutputs > 0 ? have : undefined);
+      launchZerene(existing.fsName, "", leftOut > 0 ? have : undefined);
       return;
     }
     // Replace: recoverable on purpose, since the folder may hold saved outputs or projects. No rm fallback.
@@ -644,7 +757,8 @@ function openSelectionInZerene(): void {
     if (folderAt(tiffDir).exists) { alert("Could not move this folder to the Trash:\n" + existing.fsName); return; }
   }
 
-  convertToTiffs(files, tiffDir, loadSettings(), function () { launchZerene(tiffDir, description); });
+  convertToTiffs(files, tiffDir, loadSettings(), function () { launchZerene(tiffDir, description); },
+    function () { removeEmptyDir(tiffDir); });
 }
 
 /**
@@ -664,11 +778,16 @@ function addSelectionToZereneFolder(): void {
   let sel: any[] = [];
   try { sel = app.document.selections; } catch (e) { sel = []; }
   const selected: File[] = [];
+  const outputs: string[] = [];
   for (let i = 0; i < (sel ? sel.length : 0); i++) {
     const f = sel[i].spec;
-    if (f instanceof File && IMAGE_EXT.test(decodeURI(f.name))) { selected.push(f); }
+    const nm = f instanceof File ? decodeURI(f.name) : "";
+    if (IMAGE_EXT.test(nm)) {
+      if (ZERENE_OUTPUT.test(nm)) { outputs.push(nm); } else { selected.push(f); }
+    }
   }
-  if (selected.length === 0) { alert("Select at least one image file in Bridge first."); return; }
+  if (selected.length === 0) { alert("Select at least one image file in Bridge first. Zerene outputs do not count as frames."); return; }
+  if (outputs.length > 0) { alert("Skipping Zerene outputs:\n" + outputs.join("\n")); }
   const parent = selected[0].parent.fsName;
   const zereneDir = parent + "/zerene";
   const existing = folderAt(zereneDir);
@@ -697,9 +816,7 @@ function addSelectionToZereneFolder(): void {
   const staging = existing.fsName + "/adding-" + new Date().getTime();
   convertToTiffs(files, staging, settings, function () {
     app.system("/bin/sh -c " + shq(moveStagedTiffsCmd(staging, existing.fsName, description)) + " >/dev/null 2>&1 &");
-  }, function () {
-    app.system("/bin/rmdir " + shq(staging) + " >/dev/null 2>&1");
-  });
+  }, function () { removeEmptyDir(staging); });
 }
 
 if (BridgeTalk.appName === "bridge") {

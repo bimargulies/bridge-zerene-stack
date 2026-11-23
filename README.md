@@ -39,7 +39,8 @@ usable while Zerene runs.
 ### Selection to TIFF in Zerene Folder + Open Zerene
 
 Converts the two or more images selected in Bridge to TIFFs in a `zerene` subfolder of their folder,
-then opens Zerene normally with those frames as a new project. Nothing further is automated.
+then opens Zerene normally with those frames as a new project. Nothing further is automated. Earlier
+Zerene outputs in the selection are skipped and reported.
 
 If the `zerene` folder already exists, you choose one of:
 
@@ -50,8 +51,8 @@ If the `zerene` folder already exists, you choose one of:
 ### Add Selection to Existing Zerene Folder
 
 Converts the selected images to TIFFs and adds them to the existing `zerene` subfolder of their
-folder. A selected image whose name already has a TIFF there is skipped and reported, so existing
-frames are never overwritten. Zerene is not started or told about the new files, so add them to any
+folder. Earlier Zerene outputs in the selection are skipped and reported. So is a selected image
+whose name already has a TIFF there, so existing frames are never overwritten. Zerene is not started or told about the new files, so add them to any
 open project yourself. If there is no `zerene` folder, the command says so and stops.
 
 ### Settings...
@@ -96,10 +97,11 @@ optionally with a `.dcp` camera profile matching your camera. It is called as:
 ```
 
 It must write one `<name>.tif` per input and exit 0. It runs in the background, with a progress
-window counting the TIFFs as they appear.
+window counting the TIFFs as they appear. There is no time limit, and **Cancel** in that window stops
+the converter, removes its TIFFs and ends the run.
 
 Photoshop converts the whole set instead, with a notification and a line in the log, if any frame is
-not a DNG or the converter fails. This way a stack never mixes two renderers. A non-DNG file with
+not a DNG or the converter fails or stops unexpectedly. This way a stack never mixes two renderers. A non-DNG file with
 the same name as a DNG in the same set is treated as an earlier conversion of that frame and
 ignored.
 
