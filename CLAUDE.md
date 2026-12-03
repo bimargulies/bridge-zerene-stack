@@ -43,13 +43,16 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
     the `ZS PMax`/`ZS DMap` tifs into the stack folder, `rm -rf`s the TIFF dir only if both exist and
     its name starts with `TIFF-`, posts a notification, and logs to
     `~/Library/Logs/BridgeZereneStack.log`.
-  - `cropLines(frames)`: runner lines that copy the frames' Camera Raw crop (`crs:CropLeft`..., fractions of the
-    raw default crop, before orientation) onto the PMax/DMap outputs, turned upright by the frame's Orientation
+  - `cropFunctionLines()` defines the shell function `zs_crop FRAME TARGET`, which copies a frame's Camera Raw crop
+    (`crs:CropLeft`..., fractions of the raw default crop, before orientation) onto a TIFF, turned upright by the frame's Orientation
     (1, 3, 6, 8; for 6: left = 1 - bottom, right = 1 - top, top = left, bottom = right). Only when the output
     is exactly the frames' DefaultCropSize turned upright, so a crop Photoshop/Camera Raw already applied is not
     applied twice. Needed because the capture app (`~/work/macro-capture-for-sony`) records a 4x5 crop in the
     sidecar, the importer copies it into each DNG, and dng-to-tiff (the DNG SDK renderer) and Zerene ignore it.
-    Checked on stack-085 (A7 III, Orientation 6, 6000x4000 frames, 4000x6000 output).
+    Checked on stack-085 (A7 III, Orientation 6, 6000x4000 frames, 4000x6000 output). Auto-stack applies it to
+    the PMax/DMap outputs. The two selection commands apply it to each intermediate TIFF (`cropTiffsLines`)
+    instead, because Zerene's EXIF propagation (`exiftool -tagsFromFile <first source> -all:all`) then carries
+    XMP-crs onto whatever the user saves (verified by replaying its exiftool arguments).
   - `convertToTiffs(files, tiffDir, settings, onDone)` picks the converter. With `dngConverter` set
     (sibling project `~/work/dng-to-tiff`; generic in the README because not everyone has it) and all
     frames DNG, `startDngConverter` runs it detached and `pollDngConverter` watches for a `.done` file

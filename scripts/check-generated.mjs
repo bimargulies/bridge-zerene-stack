@@ -51,6 +51,8 @@ const settings = { dngConverter: "/opt/my tools/conv", dngProfile: "/p/cam era.d
 sandbox.autoStackInZerene(stack, `${stack}/TIFF-1`, "1", true, [`${stack}/a.dng`, `${stack}/b.dng`]);
 sandbox.startDngConverter([`${stack}/a.dng`, `${stack}/b.dng`], [], `${stack}/TIFF-1`, settings, () => {});
 sandbox.launchZerene(`${stack}/zerene`, "2026-11-14/stack-001");
+sandbox.launchZerene(`${stack}/zerene`, "", undefined, [`${stack}/a.dng`, `${stack}/b.dng`]);
+systemCalls.push(`/bin/sh -c ${sandbox.shq(sandbox.moveStagedTiffsCmd(`${stack}/zerene/adding-1`, `${stack}/zerene`, "d", [`${stack}/a.dng`]))} >/dev/null 2>&1 &`);
 
 const dir = mkdtempSync(join(tmpdir(), "zs-check-"));
 const scripts = [];

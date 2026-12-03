@@ -471,19 +471,21 @@ function zereneTaskXml(code: number): string {
     '          </Task>\n';
 }
 
+/** Shell line setting $EXIFTOOL to exiftool's path, or "" if it is not installed. */
+const EXIFTOOL_SET = 'EXIFTOOL=$(command -v exiftool || ls /opt/homebrew/bin/exiftool /usr/local/bin/exiftool 2>/dev/null | head -n 1)';
+
 /**
- * Shell lines (for the auto-stack runner, after $EXIFTOOL, $P and $D are set) that copy the frames' Camera Raw crop
- * (crs:HasCrop, crs:CropLeft...) onto Zerene's two outputs, so Bridge, Camera Raw and Lightroom show them cropped.
- * The crop comes from the first frame that has one, such as a DNG whose crop the capture app recorded. Its values
- * are fractions of the raw image's default crop area, before the photo's orientation is applied; the outputs are
- * upright, so the crop is turned to match. It is copied only when an output is exactly the frames' full default crop
- * size turned upright: a converter that already applied the crop (Photoshop through Camera Raw) gives a smaller
- * output, and that is left alone. Rotated crops and mirrored orientations are skipped.
+ * Shell lines defining `zs_crop FRAME TARGET` (needs $EXIFTOOL), which copies FRAME's Camera Raw crop (crs:HasCrop,
+ * crs:CropLeft...) onto the TIFF TARGET, so Bridge, Camera Raw and Lightroom show it cropped. It returns 1 if FRAME has
+ * no crop, else 0. The crop is the frame's own, such as a DNG's that the capture app recorded. Its values are fractions
+ * of the raw image's default crop area, before the photo's orientation is applied; TARGET is upright, so the crop is
+ * turned to match. It is copied only when TARGET is exactly the frame's full default crop size turned upright: a
+ * converter that already applied the crop (Photoshop through Camera Raw) gives a smaller image, and that is left
+ * alone. Rotated crops and mirrored orientations are skipped. Put on the TIFFs given to Zerene, the crop reaches
+ * Zerene's outputs too, because Zerene copies the metadata of a source TIFF onto what it saves.
  */
-function cropLines(frames: string[]): string[] {
-  const quoted: string[] = [];
-  for (let i = 0; i < frames.length; i++) { quoted.push(shq(frames[i])); }
-  // Fields: has, left, top, right, bottom, angle, orientation, frame width, frame height, output width, output height.
+function cropFunctionLines(): string[] {
+  // Fields: has, left, top, right, bottom, angle, orientation, frame width, frame height, target width, target height.
   const awk =
     "{ if (NF != 11) { print \"skip: missing tags\"; exit } " +
     "l = $2; t = $3; r = $4; b = $5; o = $7; w = $8; h = $9; " +
@@ -493,36 +495,50 @@ function cropLines(frames: string[]): string[] {
     "else if (o == 6) { L = 1 - b; R = 1 - t; T = l; B = r; x = w; w = h; h = x } " +
     "else if (o == 8) { L = t; R = b; T = 1 - r; B = 1 - l; x = w; w = h; h = x } " +
     "else { print \"skip: orientation \" o; exit } " +
-    "if ($10 != w || $11 != h) { print \"skip: the output is \" $10 \"x\" $11 \", not the frames' full \" w \"x\" h; exit } " +
+    "if ($10 != w || $11 != h) { print \"skip: the image is \" $10 \"x\" $11 \", not the frame's full \" w \"x\" h; exit } " +
     "printf \"ok %.6f %.6f %.6f %.6f\\n\", L, T, R, B }";
   return [
-    'CROP=""',
-    'if [ -n "$EXIFTOOL" ] && [ -n "$P" ] && [ -n "$D" ]; then',
-    "  for F in " + (quoted.length ? quoted.join(" ") : "''") + "; do",
-    "    C=$(\"$EXIFTOOL\" -n -f -p '$XMP-crs:HasCrop $XMP-crs:CropLeft $XMP-crs:CropTop $XMP-crs:CropRight " +
-      "$XMP-crs:CropBottom $XMP-crs:CropAngle $Orientation $DefaultCropSize' \"$F\" 2>/dev/null)",
-    '    case "$C" in True\\ *|true\\ *|1\\ *) CROP="$C"; break;; esac',
-    "  done",
-    "fi",
-    'if [ -n "$CROP" ]; then',
-    "  SIZE=$(\"$EXIFTOOL\" -n -p '$ImageWidth $ImageHeight' \"$P\" 2>/dev/null)",
-    "  RESULT=$(echo \"$CROP $SIZE\" | awk " + shq(awk) + ")",
-    '  echo "frames\' crop: $CROP; output size: $SIZE"',
-    '  case "$RESULT" in',
+    "zs_crop() {",
+    "  ZT=$2",
+    "  ZC=$(\"$EXIFTOOL\" -n -f -p '$XMP-crs:HasCrop $XMP-crs:CropLeft $XMP-crs:CropTop $XMP-crs:CropRight " +
+      "$XMP-crs:CropBottom $XMP-crs:CropAngle $Orientation $DefaultCropSize' \"$1\" 2>/dev/null)",
+    '  case "$ZC" in True\\ *|true\\ *|1\\ *) ;; *) return 1 ;; esac',
+    "  ZS=$(\"$EXIFTOOL\" -n -p '$ImageWidth $ImageHeight' \"$ZT\" 2>/dev/null)",
+    "  ZR=$(echo \"$ZC $ZS\" | awk " + shq(awk) + ")",
+    '  echo "crop of $1: $ZC; $ZT is $ZS"',
+    '  case "$ZR" in',
     "    ok\\ *)",
     "      # shellcheck disable=SC2086",
-    "      set -- $RESULT",
-    '      if "$EXIFTOOL" -overwrite_original -XMP-crs:HasCrop=True -XMP-crs:CropLeft="$2" -XMP-crs:CropTop="$3" \\',
-    '          -XMP-crs:CropRight="$4" -XMP-crs:CropBottom="$5" -XMP-crs:CropAngle=0 "$P" "$D"; then',
-    '        echo "crop copied to the outputs: left $2 top $3 right $4 bottom $5"',
+    "      set -- $ZR",
+    '      if "$EXIFTOOL" -q -overwrite_original -XMP-crs:HasCrop=True -XMP-crs:CropLeft="$2" -XMP-crs:CropTop="$3" \\',
+    '          -XMP-crs:CropRight="$4" -XMP-crs:CropBottom="$5" -XMP-crs:CropAngle=0 "$ZT"; then',
+    '        echo "crop copied to $ZT: left $2 top $3 right $4 bottom $5"',
     "      else",
-    '        echo "exiftool failed; crop not set"',
+    '        echo "exiftool failed; crop not set on $ZT"',
     "      fi",
     "      ;;",
-    '    *) echo "crop not copied ($RESULT)" ;;',
+    '    *) echo "crop not copied to $ZT ($ZR)" ;;',
     "  esac",
-    "fi"
+    "}"
   ];
+}
+
+/** Shell lines copying each frame's crop onto its TIFF (same base name, .tif) in dir, if exiftool is installed. */
+function cropTiffsLines(frames: string[], dir: string): string[] {
+  if (frames.length === 0) { return []; }
+  const quoted: string[] = [];
+  for (let i = 0; i < frames.length; i++) { quoted.push(shq(frames[i])); }
+  return [EXIFTOOL_SET].concat(cropFunctionLines()).concat([
+    'if [ -n "$EXIFTOOL" ]; then',
+    "  # shellcheck disable=SC2043",
+    "  for F in " + quoted.join(" ") + "; do",
+    '    B=$(basename "$F"); T=' + shq(dir) + '/"${B%.*}.tif"',
+    '    if [ -f "$T" ]; then zs_crop "$F" "$T" || :; fi',
+    "  done",
+    "else",
+    '  echo "exiftool not found; crop not copied"',
+    "fi"
+  ]);
 }
 
 /**
@@ -553,6 +569,8 @@ function autoStackInZerene(
   const parts = stackDir.split("/");
   const description = parts.slice(Math.max(0, parts.length - 2)).join("/");
 
+  const quotedFrames: string[] = [];
+  for (let i = 0; i < frames.length; i++) { quotedFrames.push(shq(frames[i])); }
   const lines = [
     "#!/bin/sh",
     // Keep everything (including Zerene's console output) in a log so failures are diagnosable.
@@ -572,7 +590,7 @@ function autoStackInZerene(
     // Description (IPTC Caption-Abstract + XMP dc:description) = "DATE/stack-nnn", via exiftool if installed.
     "DESC=" + shq(description),
     "WANT_DESC=" + (addDescription ? "1" : "0"),
-    'EXIFTOOL=$(command -v exiftool || ls /opt/homebrew/bin/exiftool /usr/local/bin/exiftool 2>/dev/null | head -n 1)',
+    EXIFTOOL_SET,
     'if [ "$WANT_DESC" != 1 ]; then',
     '  :',
     'elif [ -n "$EXIFTOOL" ] && [ -n "$P" ] && [ -n "$D" ]; then',
@@ -581,7 +599,13 @@ function autoStackInZerene(
     'elif [ -z "$EXIFTOOL" ]; then',
     '  echo "exiftool not found; description not set"',
     "fi"
-  ].concat(cropLines(frames)).concat([
+  ].concat(cropFunctionLines()).concat([
+    // The outputs take the crop of the first frame that has one.
+    'if [ -n "$EXIFTOOL" ] && [ -n "$P" ] && [ -n "$D" ]; then',
+    "  for F in " + (quotedFrames.length ? quotedFrames.join(" ") : "''") + "; do",
+    '    if zs_crop "$F" "$P"; then zs_crop "$F" "$D"; break; fi',
+    "  done",
+    "fi",
     // A non-zero exit can leave a truncated output, so keep the source TIFFs in that case.
     'if [ "$ZST" = 0 ] && [ -n "$P" ] && [ -n "$D" ] && mv "$P" "$D" "$STACK"/; then',
     '  rm -rf "$DIR"',
@@ -643,7 +667,7 @@ function convertFolderNow(settings: Settings): void {
 /** Shell snippet stamping the TIFFs in dir with a description, via exiftool if installed. "" if no description. */
 function describeTiffsCmd(dir: string, description: string): string {
   return description === "" ? "" :
-    'EXIFTOOL=$(command -v exiftool || ls /opt/homebrew/bin/exiftool /usr/local/bin/exiftool 2>/dev/null | head -n 1); ' +
+    EXIFTOOL_SET + "; " +
     'if [ -n "$EXIFTOOL" ]; then "$EXIFTOOL" -overwrite_original -ext tif -ext tiff -IPTC:Caption-Abstract=' + shq(description) +
     " -XMP-dc:Description=" + shq(description) + " " + shq(dir) + "; fi; ";
 }
@@ -653,7 +677,7 @@ function describeTiffsCmd(dir: string, description: string): string {
  * directories are specified on the command line, then a new project will be immediately opened").
  * Uses Zerene's own launch command; nothing is automated. (`open -a` does not pass files through.)
  */
-function launchZerene(dir: string, description: string, frames?: string[]): void {
+function launchZerene(dir: string, description: string, frames?: string[], cropFrom?: string[]): void {
   const cfg = new File("~/Library/Preferences/ZereneStacker/zerenstk.launchcmd");
   cfg.encoding = "UTF-8";
   let cmd = "";
@@ -661,11 +685,13 @@ function launchZerene(dir: string, description: string, frames?: string[]): void
   if (cmd === "") { alert("Zerene's launch command file was not found; start Zerene once normally, then retry."); return; }
   // Optional: stamp the TIFFs' description (IPTC Caption-Abstract + XMP dc:description) first, via exiftool if installed.
   const tag = describeTiffsCmd(dir, description);
+  // The source frames' crop, put on their TIFFs, is carried by Zerene onto whatever it saves.
+  const crop = cropFrom ? cropTiffsLines(cropFrom, dir).join("\n") + "\n" : "";
   // An explicit frame list when some of the folder's files must be left out; otherwise the folder.
   const quotedFrames: string[] = [];
   if (frames) { for (let i = 0; i < frames.length; i++) { quotedFrames.push(shq(frames[i])); } }
   const target = frames ? quotedFrames.join(" ") : shq(dir);
-  const line = "{ " + LOG_SETUP + '; echo "=== $(date) open Zerene on "' + shq(dir) + "; " + tag +
+  const line = "{ " + LOG_SETUP + '; echo "=== $(date) open Zerene on "' + shq(dir) + "; " + crop + tag +
     cmd + " -noSplashScreen " + target + '; echo "zerene exit status: $?"; }</dev/null >/dev/null 2>&1 &';
   app.system("/bin/sh -c " + shq(line) + " >/dev/null 2>&1 &");
 }
@@ -739,7 +765,7 @@ function openSelectionInZerene(): void {
     if (folderAt(tiffDir).exists) { alert("Could not move this folder to the Trash:\n" + existing.fsName); return; }
   }
 
-  convertToTiffs(files, tiffDir, loadSettings(), function () { launchZerene(tiffDir, description); },
+  convertToTiffs(files, tiffDir, loadSettings(), function () { launchZerene(tiffDir, description, undefined, files); },
     function () { removeEmptyDir(tiffDir); });
 }
 
@@ -747,9 +773,10 @@ function openSelectionInZerene(): void {
  * Shell command moving finished TIFFs from the staging folder into the zerene folder, never
  * overwriting. The staging folder is removed only if everything moved; otherwise it is kept.
  */
-function moveStagedTiffsCmd(staging: string, zereneDir: string, description: string): string {
+function moveStagedTiffsCmd(staging: string, zereneDir: string, description: string, frames: string[]): string {
   return "{ " + LOG_SETUP + '; echo "=== $(date) add frames to "' + shq(zereneDir) + "; " +
     "S=" + shq(staging) + "; Z=" + shq(zereneDir) + "; " + describeTiffsCmd(staging, description) +
+    cropTiffsLines(frames, staging).join("\n") + "\n" +
     'for F in "$S"/*.tif; do [ -e "$Z/$(basename "$F")" ] || mv "$F" "$Z"/; done; ' +
     'if rmdir "$S"; then ' + notifyCmd("Added the TIFFs to the zerene folder") +
     "; else " + notifyCmd("Some TIFFs could not be added; see the adding folder") + "; fi; }</dev/null >/dev/null 2>&1 &";
@@ -797,7 +824,7 @@ function addSelectionToZereneFolder(): void {
   // Convert in a fresh subfolder: the DNG converter's failure path deletes every TIFF in its output folder.
   const staging = existing.fsName + "/adding-" + new Date().getTime();
   convertToTiffs(files, staging, settings, function () {
-    app.system("/bin/sh -c " + shq(moveStagedTiffsCmd(staging, existing.fsName, description)) + " >/dev/null 2>&1 &");
+    app.system("/bin/sh -c " + shq(moveStagedTiffsCmd(staging, existing.fsName, description, files)) + " >/dev/null 2>&1 &");
   }, function () { removeEmptyDir(staging); });
 }
 

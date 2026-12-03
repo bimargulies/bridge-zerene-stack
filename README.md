@@ -43,6 +43,10 @@ Converts the two or more images selected in Bridge to TIFFs in a `zerene` subfol
 then opens Zerene normally with those frames as a new project. Nothing further is automated. Earlier
 Zerene outputs in the selection are skipped and reported.
 
+Each frame's Camera Raw crop, if any, is copied onto its TIFF under the same rules as above. Zerene
+copies a source TIFF's metadata onto each image it saves, so the crop reaches those images too,
+whatever you name them. If you also crop in Zerene, remove the Camera Raw crop from that output.
+
 If the `zerene` folder already exists, you choose one of:
 
 - **Replace** moves it to the Trash and makes fresh TIFFs of the selection.
@@ -53,7 +57,8 @@ If the `zerene` folder already exists, you choose one of:
 
 Converts the selected images to TIFFs and adds them to the existing `zerene` subfolder of their
 folder. Earlier Zerene outputs in the selection are skipped and reported. So is a selected image
-whose name already has a TIFF there, so existing frames are never overwritten. Zerene is not started or told about the new files, so add them to any
+whose name already has a TIFF there, so existing frames are never overwritten. The frames' crop is
+copied onto the new TIFFs, as for the command above. Zerene is not started or told about the new files, so add them to any
 open project yourself. If there is no `zerene` folder, the command says so and stops.
 
 ### Settings...
