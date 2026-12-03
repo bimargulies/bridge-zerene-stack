@@ -25,6 +25,13 @@ folder ends up with two new files:
 
 Both are 16-bit, LZW-compressed TIFFs, named by Zerene's own default scheme.
 
+If the frames carry a Camera Raw crop (`crs:HasCrop`, `crs:CropLeft` and so on, as Bridge, Camera Raw
+and Lightroom store it in XMP), the crop is copied onto both outputs, so they open cropped in Camera Raw
+and show cropped in Bridge. Zerene itself ignores these settings. The crop is taken from the first frame
+that has one and turned to match the upright output. It is copied only when the outputs are exactly the
+frames' full size: a converter that has already applied the crop makes them smaller, and then nothing is
+copied. Rotated crops are not copied. This needs `exiftool`, and the log says what was done.
+
 The temporary `TIFF-<timestamp>` folder is deleted once both outputs are in place. If stacking
 fails, that folder is kept. A macOS notification reports the result, and Bridge and Photoshop stay
 usable while Zerene runs.
@@ -109,7 +116,8 @@ to a single ES5 `.jsx` file.
    to a temp folder, then run them detached. The shell script launches Zerene with the command saved
    in `~/Library/Preferences/ZereneStacker/zerenstk.launchcmd` plus
    `-noSplashScreen -exitOnBatchScriptCompletion -runMinimized -batchScript <file>`.
-4. **Tidy**: when Zerene exits, set the description if enabled, move the `ZS PMax` and `ZS DMap`
+4. **Tidy**: when Zerene exits, set the description if enabled, copy the frames' crop (see above),
+   move the `ZS PMax` and `ZS DMap`
    outputs up into the stack folder, and delete the `TIFF-<timestamp>` folder. The folder is deleted
    only if Zerene exited cleanly, both outputs exist and were moved, and its name starts with
    `TIFF-`.
@@ -138,7 +146,7 @@ Found by experiment (not in the docs page, so worth checking if you are a Zerene
 
 - macOS, Adobe Bridge and Photoshop (developed against the 2027 versions)
 - Zerene Stacker, started normally at least once so that it writes its launch command file
-- Optional: `exiftool`, to set the description
+- Optional: `exiftool`, to set the description and copy the crop
 - Optional: a DNG-to-TIFF command-line converter
 - The **Replace** choice needs the macOS `/usr/bin/trash` command. Without it, the folder is left
   alone and the command reports the failure.

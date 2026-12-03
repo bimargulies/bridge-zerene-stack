@@ -392,11 +392,67 @@ function zereneTaskXml(code: number, percentile: number): string {
 }
 
 /**
+ * Shell lines (for the auto-stack runner, after $EXIFTOOL, $P and $D are set) that copy the frames' Camera Raw crop
+ * (crs:HasCrop, crs:CropLeft...) onto Zerene's two outputs, so Bridge, Camera Raw and Lightroom show them cropped.
+ * The crop comes from the first frame that has one, such as a DNG whose crop the capture app recorded. Its values
+ * are fractions of the raw image's default crop area, before the photo's orientation is applied; the outputs are
+ * upright, so the crop is turned to match. It is copied only when an output is exactly the frames' full default crop
+ * size turned upright: a converter that already applied the crop (Photoshop through Camera Raw) gives a smaller
+ * output, and that is left alone. Rotated crops and mirrored orientations are skipped.
+ */
+function cropLines(frames: string[]): string[] {
+  const quoted: string[] = [];
+  for (let i = 0; i < frames.length; i++) { quoted.push(shq(frames[i])); }
+  // Fields: has, left, top, right, bottom, angle, orientation, frame width, frame height, output width, output height.
+  const awk =
+    "{ if (NF != 11) { print \"skip: missing tags\"; exit } " +
+    "l = $2; t = $3; r = $4; b = $5; o = $7; w = $8; h = $9; " +
+    "if ($6 != 0) { print \"skip: the crop is rotated\"; exit } " +
+    "if (o == 1 || o == \"-\") { L = l; T = t; R = r; B = b } " +
+    "else if (o == 3) { L = 1 - r; R = 1 - l; T = 1 - b; B = 1 - t } " +
+    "else if (o == 6) { L = 1 - b; R = 1 - t; T = l; B = r; x = w; w = h; h = x } " +
+    "else if (o == 8) { L = t; R = b; T = 1 - r; B = 1 - l; x = w; w = h; h = x } " +
+    "else { print \"skip: orientation \" o; exit } " +
+    "if ($10 != w || $11 != h) { print \"skip: the output is \" $10 \"x\" $11 \", not the frames' full \" w \"x\" h; exit } " +
+    "printf \"ok %.6f %.6f %.6f %.6f\\n\", L, T, R, B }";
+  return [
+    'CROP=""',
+    'if [ -n "$EXIFTOOL" ] && [ -n "$P" ] && [ -n "$D" ]; then',
+    "  for F in " + (quoted.length ? quoted.join(" ") : "''") + "; do",
+    "    C=$(\"$EXIFTOOL\" -n -f -p '$XMP-crs:HasCrop $XMP-crs:CropLeft $XMP-crs:CropTop $XMP-crs:CropRight " +
+      "$XMP-crs:CropBottom $XMP-crs:CropAngle $Orientation $DefaultCropSize' \"$F\" 2>/dev/null)",
+    '    case "$C" in True\\ *|true\\ *|1\\ *) CROP="$C"; break;; esac',
+    "  done",
+    "fi",
+    'if [ -n "$CROP" ]; then',
+    "  SIZE=$(\"$EXIFTOOL\" -n -p '$ImageWidth $ImageHeight' \"$P\" 2>/dev/null)",
+    "  RESULT=$(echo \"$CROP $SIZE\" | awk " + shq(awk) + ")",
+    '  echo "frames\' crop: $CROP; output size: $SIZE"',
+    '  case "$RESULT" in',
+    "    ok\\ *)",
+    "      # shellcheck disable=SC2086",
+    "      set -- $RESULT",
+    '      if "$EXIFTOOL" -overwrite_original -XMP-crs:HasCrop=True -XMP-crs:CropLeft="$2" -XMP-crs:CropTop="$3" \\',
+    '          -XMP-crs:CropRight="$4" -XMP-crs:CropBottom="$5" -XMP-crs:CropAngle=0 "$P" "$D"; then',
+    '        echo "crop copied to the outputs: left $2 top $3 right $4 bottom $5"',
+    "      else",
+    '        echo "exiftool failed; crop not set"',
+    "      fi",
+    "      ;;",
+    '    *) echo "crop not copied ($RESULT)" ;;',
+    "  esac",
+    "fi"
+  ];
+}
+
+/**
  * Run Zerene headless on tiffDir (PMax then DMap, 16-bit LZW TIFFs), wait for it to exit, then
  * move both outputs up into stackDir and delete tiffDir. Runs as a detached shell script so
  * Bridge's UI is not blocked. tiffDir is only deleted if both outputs were produced.
  */
-function autoStackInZerene(stackDir: string, tiffDir: string, stamp: string, percentile: number, addDescription: boolean): void {
+function autoStackInZerene(
+  stackDir: string, tiffDir: string, stamp: string, percentile: number, addDescription: boolean, frames: string[]
+): void {
   const cfg = new File("~/Library/Preferences/ZereneStacker/zerenstk.launchcmd");
   let cmd = "";
   if (cfg.exists && cfg.open("r")) { cmd = cfg.read().replace(/[\r\n]+$/, ""); cfg.close(); }
@@ -442,7 +498,8 @@ function autoStackInZerene(stackDir: string, tiffDir: string, stamp: string, per
     '    echo "exiftool failed; description not set"',
     'elif [ -z "$EXIFTOOL" ]; then',
     '  echo "exiftool not found; description not set"',
-    "fi",
+    "fi"
+  ].concat(cropLines(frames)).concat([
     // A non-zero exit can leave a truncated output, so keep the source TIFFs in that case.
     'if [ "$ZST" = 0 ] && [ -n "$P" ] && [ -n "$D" ] && mv "$P" "$D" "$STACK"/; then',
     '  rm -rf "$DIR"',
@@ -453,7 +510,7 @@ function autoStackInZerene(stackDir: string, tiffDir: string, stamp: string, per
     'echo "=== $(date) done"',
     "rm -f " + shq(xmlPath) + ' "$0"',
     ""
-  ];
+  ]);
   writeTextFile(shPath, lines.join("\n"));
   app.system("/bin/sh " + shq(shPath) + " >/dev/null 2>&1 &");
 }
@@ -490,7 +547,7 @@ function convertFolderNow(percentile: number, addDescription: boolean): void {
   const tiffDir = folder.fsName + "/TIFF-" + stamp;
 
   convertToTiffs(files, tiffDir, loadSettings(), function () {
-    autoStackInZerene(folder.fsName, tiffDir, stamp, percentile, addDescription);
+    autoStackInZerene(folder.fsName, tiffDir, stamp, percentile, addDescription, files);
   });
 }
 
