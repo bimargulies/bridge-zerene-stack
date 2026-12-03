@@ -481,7 +481,8 @@ const EXIFTOOL_SET = 'EXIFTOOL=$(command -v exiftool || ls /opt/homebrew/bin/exi
  * of the raw image's default crop area, before the photo's orientation is applied; TARGET is upright, so the crop is
  * turned to match. It is copied only when TARGET is exactly the frame's full default crop size turned upright: a
  * converter that already applied the crop (Photoshop through Camera Raw) gives a smaller image, and that is left
- * alone. Rotated crops and mirrored orientations are skipped. Put on the TIFFs given to Zerene, the crop reaches
+ * alone. Rotated crops and mirrored orientations are skipped. TARGET is also marked as having Camera Raw settings
+ * (crs:HasSettings, process version 15.4): without that, Bridge renders a TIFF directly and ignores the crop. Put on the TIFFs given to Zerene, the crop reaches
  * Zerene's outputs too, because Zerene copies the metadata of a source TIFF onto what it saves.
  */
 function cropFunctionLines(): string[] {
@@ -510,7 +511,10 @@ function cropFunctionLines(): string[] {
     "    ok\\ *)",
     "      # shellcheck disable=SC2086",
     "      set -- $ZR",
-    '      if "$EXIFTOOL" -q -overwrite_original -XMP-crs:HasCrop=True -XMP-crs:CropLeft="$2" -XMP-crs:CropTop="$3" \\',
+    // Without HasSettings, Bridge treats a TIFF as plain and ignores its crop (checked: a 2:3 preview, not 4:5).
+    '      if "$EXIFTOOL" -q -overwrite_original -XMP-crs:HasSettings=True -XMP-crs:AlreadyApplied=False \\',
+    '          -XMP-crs:Version=19.0 -XMP-crs:ProcessVersion=15.4 \\',
+    '          -XMP-crs:HasCrop=True -XMP-crs:CropLeft="$2" -XMP-crs:CropTop="$3" \\',
     '          -XMP-crs:CropRight="$4" -XMP-crs:CropBottom="$5" -XMP-crs:CropAngle=0 "$ZT"; then',
     '        echo "crop copied to $ZT: left $2 top $3 right $4 bottom $5"',
     "      else",

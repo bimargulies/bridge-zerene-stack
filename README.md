@@ -33,6 +33,10 @@ that has one and turned to match the upright output. It is copied only when the 
 frames' full size: a converter that has already applied the crop makes them smaller, and then nothing is
 copied. Rotated crops are not copied. This needs `exiftool`, and the log says what was done.
 
+The crop is stored as Camera Raw settings (`crs:HasSettings` is set too, or Bridge ignores it), so
+opening such a TIFF from Bridge shows the Camera Raw dialog. Shift-double-click opens it directly in
+Photoshop with the crop applied.
+
 The temporary `TIFF-<timestamp>` folder is deleted once both outputs are in place. If stacking
 fails, that folder is kept. A macOS notification reports the result, and Bridge and Photoshop stay
 usable while Zerene runs.
