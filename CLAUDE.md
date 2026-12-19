@@ -13,7 +13,7 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
   (TS 5.9 no longer offers ES3) into one file, `dist/ZereneStack.jsx`. Conventions copied from
   `~/work/c41`: pnpm, `"type": "module"`, tab-indented `package.json`, MIT LICENSE, README ending in
   an "AI usage" section. No vite/vitest.
-- Git commits end with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. Commit only when
+- Git commits end with `Co-Authored-By: Claude <noreply@anthropic.com>` (no model name; the model in use changes). Commit only when
   Benson asks.
 - Zerene runs through its **documented Batch API**, not by reverse engineering. Its jar is
   ProGuard-obfuscated (engine and most GUI classes are `a`, `b`, `aa`...; only `MainFrame` and
