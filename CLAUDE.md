@@ -3,7 +3,7 @@
 ## Goal
 An Adobe Bridge extension: from the current Bridge folder, convert the images to TIFFs with Photoshop,
 run **Zerene Stacker** (PMax + DMap, 16-bit LZW TIFF) through its Batch API, with the user answering its DMap threshold dialog, save the two
-outputs in the stack folder, then delete the temporary TIFF folder. Written in TypeScript. Owner:
+outputs in the stack folder, and keep Zerene's project as `zerene-project` (so the TIFF folder is kept too). Written in TypeScript. Owner:
 Benson Margulies. This repo was split out of `~/work/bridge-load-align` (the sibling project that does
 Load Files into Layers + Auto-Align + Auto-Blend inside Photoshop); that repo no longer has any Zerene
 code. The README is written for the Zerene Systems people, so keep it accurate and neutral.
@@ -40,9 +40,11 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
     `~/Library/Preferences/ZereneStacker/zerenstk.launchcmd` (Zerene rewrites it on every normal
     launch) plus `-noSplashScreen -exitOnBatchScriptCompletion -batchScript` (not `-runMinimized`, so the
     DMap threshold dialog is visible), then moves
-    the `ZS PMax`/`ZS DMap` tifs into the stack folder, `rm -rf`s the TIFF dir only if both exist and
-    its name starts with `TIFF-`, posts a notification, and logs to
-    `~/Library/Logs/BridgeZereneStack.log`.
+    the `ZS PMax`/`ZS DMap` tifs into the stack folder, posts a notification, and logs to
+    `~/Library/Logs/BridgeZereneStack.log`. Since 2026-12-18 the batch uses code 102 and the runner moves the
+    project to `<stack>/zerene-project` (`moveProjectLines`); the TIFF dir is kept (Benson's choice) because the
+    `.zsj` refers to its source frames by absolute path. Tested: 102 still saves the project with
+    `-exitOnBatchScriptCompletion`.
   - `cropFunctionLines()` defines the shell function `zs_crop FRAME TARGET`, which copies a frame's Camera Raw crop
     (`crs:CropLeft`..., fractions of the raw default crop, before orientation) onto a TIFF, turned upright by the frame's Orientation
     (1, 3, 6, 8; for 6: left = 1 - bottom, right = 1 - top, top = left, bottom = right). Only when the output
@@ -58,6 +60,26 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
     frames DNG, `startDngConverter` runs it detached and `pollDngConverter` watches for a `.done` file
     via `app.scheduleTask`. Any failure removes its TIFFs and falls back to `convertWithPhotoshop` for
     the whole set, so a stack never mixes renderers.
+  - `trimFolderTiffsToZereneFolder()` (film scans, already TIFF, sizes differ by a few pixels from the
+    scanner's auto-crop, e.g. VueScan): reads sizes with `sips` (`pixelSizes`), copies frames already at
+    the minimum width x height into `<folder>/zerene`, and has Photoshop (`trimToSizeSide`, via
+    `runInPhotoshop`) centered-crop the rest with `resizeCanvas`. Outputs are always `<stem>.tif`
+    (Photoshop forces `.tif`), so stems must be unique. More than 2% size spread asks first.
+    Then `dmapInteractiveInZerene` runs a DMap-only batch (`zereneBatchXml(dir, [2])`) with
+    `-leaveLastBatchProjectOpen` and no `-exitOnBatchScriptCompletion`, so Zerene stays open on the project.
+    Benson ran it on real scans (2026-12-17): DMap saved, Zerene stayed open on the project.
+    The batch uses `ProjectDispositionCode 102` (found by trial: save new projects in the source folder, as
+    `<source>/ZSProject/ZSProject.zsj`; 103, 104, 100, 1-3, 201 save nothing). A designated-folder code
+    (`<ProjectsDesignatedFolder value=.../>` exists in the jar) was not found. After Zerene exits the runner
+    moves it to `<scan folder>/zerene-project` and renames the `.zsj`; a renamed project opens and saves
+    normally (tested). A batch with `<Tasks length="0">` crashes Zerene's parser (index out of bounds), so
+    a separate "create project" launch is not possible. `clearOldProject` offers to trash an earlier
+    `zerene-project` / `<dir>/ZSProject` before any project-saving run (Zerene stops on an existing name).
+  - `openSelectionInZerene()` converts the selection into `<folder>/zerene`, then `dmapInteractiveInZerene` with
+    the crop/description lines as `before` (Benson chose an interactive DMap over a plain launch, 2026-12-18,
+    so a project gets saved). "Use as-is" with non-frame files in `zerene/` falls back to
+    `launchZereneOnFrames` (plain launch, no project): tested that a `<Source>` must be a folder (file sources:
+    the batch ran nothing) and that a folder source loads `ZS` outputs as frames.
   - `zereneTaskXml(code)`, `shq`, `xmlEsc`, `writeTextFile`.
 - `src/globals.d.ts` — minimal ambient types for Bridge/BridgeTalk/File/Folder.
 - `scripts/install.mjs` — copies `dist/ZereneStack.jsx` to every

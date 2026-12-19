@@ -68,6 +68,68 @@ function convertToTiffSide(paths: string[], tiffDir: string): string {
   return done.join("\n") + (failed.length ? "\nWARN:" + failed.join("\n") : "");
 }
 
+/**
+ * Runs INSIDE PHOTOSHOP (same rules as convertToTiffSide). Trims each TIFF to width x height pixels,
+ * equally from both sides (a centered canvas crop), and saves it under the same name in outDir as an
+ * LZW TIFF. Returns the saved paths, one per line, then an optional "WARN:" block, or "ERR:...".
+ */
+function trimToSizeSide(paths: string[], outDir: string, width: number, height: number): string {
+  const A: any = app, DM: any = DialogModes, F: any = File, Fo: any = Folder, U: any = Units;
+  const TSO: any = TiffSaveOptions, SO: any = SaveOptions, IC: any = TIFFEncoding, AP: any = AnchorPosition;
+  const oldDialogs = A.displayDialogs;
+  const oldUnits = A.preferences.rulerUnits;
+  A.displayDialogs = DM.NO;
+  // resizeCanvas takes plain numbers in ruler units.
+  A.preferences.rulerUnits = U.PIXELS;
+  const failed: string[] = [];
+  const done: string[] = [];
+  try {
+    if (!new Fo(encodeURI(outDir)).exists) { return "ERR:Output folder is missing: " + outDir; }
+    for (let i = 0; i < paths.length; i++) {
+      let doc: any = null;
+      try {
+        const src = new F(encodeURI(paths[i]));
+        let alreadyOpen = false;
+        for (let j = 0; j < A.documents.length; j++) {
+          try {
+            if (A.documents[j].fullName.fsName.toLowerCase() === src.fsName.toLowerCase()) { alreadyOpen = true; break; }
+          } catch (e3) { /* a never-saved document has no path */ }
+        }
+        if (alreadyOpen) {
+          failed.push(paths[i] + " (open in Photoshop; close it and retry)");
+          continue;
+        }
+        doc = A.open(src);
+        const w = Number(doc.width.as("px")), h = Number(doc.height.as("px"));
+        if (w < width || h < height) {
+          failed.push(paths[i] + " (" + w + "x" + h + " in Photoshop, smaller than " + width + "x" + height + ")");
+          continue;
+        }
+        doc.resizeCanvas(width, height, AP.MIDDLECENTER);
+        const opts = new TSO();
+        opts.imageCompression = IC.TIFFLZW;
+        opts.layers = false;
+        opts.embedColorProfile = true;
+        // Photoshop saves with a .tif extension whatever we ask; the Bridge side checks that stems are unique.
+        const nm = decodeURI(src.name);
+        const dot = nm.lastIndexOf(".");
+        const dest = outDir + "/" + (dot > 0 ? nm.substring(0, dot) : nm) + ".tif";
+        doc.saveAs(new F(encodeURI(dest)), opts, true);
+        done.push(dest);
+      } catch (e) {
+        failed.push(paths[i] + " (" + e + ")");
+      } finally {
+        if (doc) { try { doc.close(SO.DONOTSAVECHANGES); } catch (e2) { /* already closed */ } }
+      }
+    }
+  } finally {
+    A.preferences.rulerUnits = oldUnits;
+    A.displayDialogs = oldDialogs;
+  }
+  if (done.length === 0) { return "ERR:" + failed.join("\n"); }
+  return done.join("\n") + (failed.length ? "\nWARN:" + failed.join("\n") : "");
+}
+
 // Zerene output names look like "2026-11-14-16.38.46 ZS PMax.tif" / "... ZS DMap.tif" / "ZS-OutputImage...".
 const ZERENE_OUTPUT = /(^|[ _-])ZS[ _-]/;
 
@@ -200,17 +262,25 @@ function removeEmptyDir(dir: string): void {
 /** Convert with Photoshop, then call onDone. Partial failures are reported and the run continues. */
 function convertWithPhotoshop(files: string[], tiffDir: string, onDone: () => void, onFail?: () => void): void {
   if (Number(app.system("/bin/mkdir -p " + shq(tiffDir))) !== 0) { alert("Could not create " + tiffDir); return; }
+  runInPhotoshop("(" + convertToTiffSide.toString() + ")(" + (files as any).toSource() + ", " +
+    (tiffDir as any).toSource() + ");", "TIFF conversion", onDone, onFail);
+}
+
+/**
+ * Send a *Side function call to Photoshop. Its "ERR:" result calls onFail; otherwise a "WARN:" block
+ * is shown and onDone runs. what names the step in messages.
+ */
+function runInPhotoshop(body: string, what: string, onDone: () => void, onFail?: () => void): void {
   const bt = new BridgeTalk();
   bt.target = "photoshop";
-  bt.body = "(" + convertToTiffSide.toString() + ")(" + (files as any).toSource() + ", " +
-    (tiffDir as any).toSource() + ");";
+  bt.body = body;
   let replied = false;
   bt.onError = function (m) { replied = true; alert("Photoshop error:\n" + m.body); if (onFail) { onFail(); } };
   bt.onResult = function (m) {
     replied = true;
     try {
       if (m.body.indexOf("ERR:") === 0) {
-        alert("TIFF conversion failed:\n" + m.body);
+        alert(what + " failed:\n" + m.body);
         if (onFail) { onFail(); }
         return;
       }
@@ -220,13 +290,13 @@ function convertWithPhotoshop(files: string[], tiffDir: string, onDone: () => vo
       }
       onDone();
     } catch (e) {
-      alert("Could not start Zerene: " + e);
+      alert("Zerene Stacker: " + e);
     }
   };
   if (!BridgeTalk.isRunning("photoshop")) { BridgeTalk.launch("photoshop"); }
   // With no Photoshop to answer, neither callback ever fires.
   if (!bt.send(3600) && !replied && !BridgeTalk.isRunning("photoshop")) {
-    alert("Could not reach Photoshop, so nothing was converted.");
+    alert("Could not reach Photoshop, so nothing was done.");
     if (onFail) { onFail(); }
   }
 }
@@ -471,6 +541,107 @@ function zereneTaskXml(code: number): string {
     '          </Task>\n';
 }
 
+/**
+ * A batch script with one batch over sourceDir, running the given task codes (1 = PMax, 2 = DMap) in order.
+ * projectCode: 101 = new projects are temporary (documented); 102 = save new projects in the source
+ * folder, as <sourceDir>/ZSProject (found by trial). A batch with no tasks crashes Zerene's parser.
+ */
+function zereneBatchXml(sourceDir: string, codes: number[], projectCode?: number): string {
+  let tasks = "";
+  for (let i = 0; i < codes.length; i++) { tasks += zereneTaskXml(codes[i]); }
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<ZereneStackerBatchScript>\n  <BatchQueue>\n    <Batches length="1">\n' +
+    '      <Batch>\n        <Sources length="1">\n          <Source value="' + xmlEsc(sourceDir) + '" />\n' +
+    '        </Sources>\n        <ProjectDispositionCode value="' + (projectCode || 101) + '" />\n        <Tasks length="' + codes.length + '">\n' +
+    tasks +
+    '        </Tasks>\n      </Batch>\n    </Batches>\n  </BatchQueue>\n</ZereneStackerBatchScript>\n';
+}
+
+/** Zerene's own Java launch command (it rewrites the file on every normal launch), or "" after telling the user. */
+function zereneLaunchCmd(): string {
+  const cfg = new File("~/Library/Preferences/ZereneStacker/zerenstk.launchcmd");
+  cfg.encoding = "UTF-8";
+  let cmd = "";
+  if (cfg.exists && cfg.open("r")) { cmd = cfg.read().replace(/[\r\n]+$/, ""); cfg.close(); }
+  if (cmd === "") { alert("Zerene's launch command file was not found; start Zerene once normally, then retry."); }
+  return cmd;
+}
+
+/**
+ * Shell lines run after Zerene exits: move the project a code-102 batch saved as <dir>/ZSProject (Zerene picks that
+ * name) to projectDir, and rename its .zsj (and any .zsj.backup beside it) to match. A renamed project opens and saves
+ * normally (tested). The project refers to its source frames in dir by path, so dir must be kept.
+ */
+function moveProjectLines(dir: string, projectDir: string): string[] {
+  const projectName = projectDir.substring(projectDir.lastIndexOf("/") + 1);
+  return [
+    "PDIR=" + shq(dir),
+    "PROJ=" + shq(projectDir),
+    "NAME=" + shq(projectName),
+    'if [ ! -f "$PDIR/ZSProject/ZSProject.zsj" ]; then',
+    '  echo "no ZSProject in $PDIR; nothing to move"',
+    "  " + notifyCmd("Zerene saved no project, so there is no zerene-project"),
+    'elif [ -e "$PROJ" ]; then',
+    '  echo "$PROJ exists; left the project at $PDIR/ZSProject"',
+    "  " + notifyCmd("zerene-project already exists; the new project was left in ZSProject beside the TIFFs"),
+    'elif mv "$PDIR/ZSProject" "$PROJ"; then',
+    '  for F in "$PROJ"/ZSProject.zsj*; do [ -e "$F" ] && mv "$F" "$PROJ/$NAME${F#"$PROJ"/ZSProject}"; done',
+    '  echo "project moved to $PROJ"',
+    "else",
+    '  echo "could not move the project to $PROJ"',
+    "fi"
+  ];
+}
+
+/**
+ * Before a run that saves a project: an earlier projectDir, or a ZSProject left in the source folder dir, would
+ * block the new one (Zerene's project save stops on an existing name). Offer to move them to the Trash.
+ * Returns false if the user declined or the Trash failed; the run should then stop.
+ */
+function clearOldProject(dir: string, projectDir: string): boolean {
+  const old: string[] = [];
+  if (folderAt(projectDir).exists) { old.push(projectDir); }
+  if (folderAt(dir + "/ZSProject").exists) { old.push(dir + "/ZSProject"); }
+  if (old.length === 0) { return true; }
+  if (!confirm("A Zerene project from an earlier run:\n" + old.join("\n") +
+    "\n\nMove it to the Trash so this run can save a new one?")) { return false; }
+  for (let i = 0; i < old.length; i++) {
+    app.system("/usr/bin/trash " + shq(old[i]));
+    if (folderAt(old[i]).exists) { alert("Could not move this folder to the Trash:\n" + old[i]); return false; }
+  }
+  return true;
+}
+
+/**
+ * Open Zerene on dir and run a DMap there through the Batch API, then leave Zerene and the project
+ * open for retouching (-leaveLastBatchProjectOpen, no -exitOnBatchScriptCompletion). Zerene asks for
+ * the contrast threshold as usual and saves the DMap in dir. Once Zerene exits, the project is moved
+ * to projectDir (moveProjectLines). before: shell lines to run first, such as tagging the TIFFs.
+ * Zerene loads every image in dir, Zerene outputs included, so dir must hold only the frames.
+ */
+function dmapInteractiveInZerene(dir: string, projectDir: string, before?: string[]): void {
+  const cmd = zereneLaunchCmd();
+  if (cmd === "") { return; }
+  const stamp = String(new Date().getTime());
+  const tmp = Folder.temp.fsName;
+  const xmlPath = tmp + "/zs-dmap-" + stamp + ".xml";
+  const shPath = tmp + "/zs-dmap-" + stamp + ".sh";
+  writeTextFile(xmlPath, zereneBatchXml(dir, [2], 102));
+  writeTextFile(shPath, [
+    "#!/bin/sh",
+    LOG_SETUP,
+    'echo "=== $(date) interactive DMap on "' + shq(dir)
+  ].concat(before || []).concat([
+    cmd + " -noSplashScreen -leaveLastBatchProjectOpen -batchScript " + shq(xmlPath) + " </dev/null",
+    'echo "zerene exit status: $?"',
+    "rm -f " + shq(xmlPath)
+  ]).concat(moveProjectLines(dir, projectDir)).concat([
+    'echo "=== $(date) done"',
+    'rm -f "$0"',
+    ""
+  ]).join("\n"));
+  app.system("/bin/sh " + shq(shPath) + " >/dev/null 2>&1 &");
+}
+
 /** Shell line setting $EXIFTOOL to exiftool's path, or "" if it is not installed. */
 const EXIFTOOL_SET = 'EXIFTOOL=$(command -v exiftool || ls /opt/homebrew/bin/exiftool /usr/local/bin/exiftool 2>/dev/null | head -n 1)';
 
@@ -547,27 +718,19 @@ function cropTiffsLines(frames: string[], dir: string): string[] {
 
 /**
  * Run a Zerene batch on tiffDir (PMax then DMap, 16-bit LZW TIFFs), wait for it to exit, then
- * move both outputs up into stackDir and delete tiffDir. Runs as a detached shell script so
- * Bridge's UI is not blocked. tiffDir is only deleted if both outputs were produced.
+ * move both outputs up into stackDir and the project to <stackDir>/zerene-project. Runs as a detached
+ * shell script so Bridge's UI is not blocked. tiffDir is kept: the project refers to its frames there.
  */
 function autoStackInZerene(
   stackDir: string, tiffDir: string, stamp: string, addDescription: boolean, frames: string[]
 ): void {
-  const cfg = new File("~/Library/Preferences/ZereneStacker/zerenstk.launchcmd");
-  cfg.encoding = "UTF-8";
-  let cmd = "";
-  if (cfg.exists && cfg.open("r")) { cmd = cfg.read().replace(/[\r\n]+$/, ""); cfg.close(); }
-  if (cmd === "") { alert("Zerene's launch command file was not found; start Zerene once normally, then retry."); return; }
+  const cmd = zereneLaunchCmd();
+  if (cmd === "") { return; }
 
   const tmp = Folder.temp.fsName;
   const xmlPath = tmp + "/zs-batch-" + stamp + ".xml";
   const shPath = tmp + "/zs-run-" + stamp + ".sh";
-  writeTextFile(xmlPath,
-    '<?xml version="1.0" encoding="UTF-8"?>\n<ZereneStackerBatchScript>\n  <BatchQueue>\n    <Batches length="1">\n' +
-    '      <Batch>\n        <Sources length="1">\n          <Source value="' + xmlEsc(tiffDir) + '" />\n' +
-    '        </Sources>\n        <ProjectDispositionCode value="101" />\n        <Tasks length="2">\n' +
-    zereneTaskXml(1) + zereneTaskXml(2) +
-    '        </Tasks>\n      </Batch>\n    </Batches>\n  </BatchQueue>\n</ZereneStackerBatchScript>\n');
+  writeTextFile(xmlPath, zereneBatchXml(tiffDir, [1, 2], 102));
 
   // Description: the last two path components of the stack folder, e.g. "2026-11-14/stack-021".
   const parts = stackDir.split("/");
@@ -582,8 +745,6 @@ function autoStackInZerene(
     'echo "=== $(date) auto-stack start"',
     "STACK=" + shq(stackDir),
     "DIR=" + shq(tiffDir),
-    // Safety: only ever delete a folder this tool created.
-    'case "$(basename "$DIR")" in TIFF-*) ;; *) exit 1;; esac',
     // Not -runMinimized: the user must be able to see and answer Zerene's DMap threshold dialog.
     cmd + " -noSplashScreen -exitOnBatchScriptCompletion -batchScript " + shq(xmlPath) +
       " </dev/null",
@@ -610,13 +771,13 @@ function autoStackInZerene(
     '    if zs_crop "$F" "$P"; then zs_crop "$F" "$D"; break; fi',
     "  done",
     "fi",
-    // A non-zero exit can leave a truncated output, so keep the source TIFFs in that case.
+    // A non-zero exit can leave a truncated output, so leave the outputs beside the TIFFs in that case.
     'if [ "$ZST" = 0 ] && [ -n "$P" ] && [ -n "$D" ] && mv "$P" "$D" "$STACK"/; then',
-    '  rm -rf "$DIR"',
     "  " + notifyCmd("PMax and DMap saved in the stack folder"),
     "else",
-    "  " + notifyCmd("Stacking failed; the TIFF folder was kept"),
-    "fi",
+    "  " + notifyCmd("Stacking failed; see the TIFF folder"),
+    "fi"
+  ]).concat(moveProjectLines(tiffDir, stackDir + "/zerene-project")).concat([
     'echo "=== $(date) done"',
     "rm -f " + shq(xmlPath) + ' "$0"',
     ""
@@ -661,6 +822,7 @@ function convertFolderNow(settings: Settings): void {
   const tiffDir = folder.fsName + "/TIFF-" + stamp;
 
   const stackDir = folder.fsName;
+  if (!clearOldProject(tiffDir, stackDir + "/zerene-project")) { return; }
   convertToTiffs(files, tiffDir, settings, function () {
     // Partial conversion failures continue, but one frame is not a stack.
     if (countTiffs(tiffDir) < 2) { alert("Fewer than two frames were converted, so nothing was stacked:\n" + tiffDir); return; }
@@ -677,26 +839,18 @@ function describeTiffsCmd(dir: string, description: string): string {
 }
 
 /**
- * Plain launch of Zerene with a folder on its command line (documented: "If image files or
- * directories are specified on the command line, then a new project will be immediately opened").
- * Uses Zerene's own launch command; nothing is automated. (`open -a` does not pass files through.)
+ * Plain launch of Zerene on the given frames (documented: "If image files or directories are specified
+ * on the command line, then a new project will be immediately opened"). Uses Zerene's own launch
+ * command; nothing is automated and no project is saved. (`open -a` does not pass files through.)
+ * Only for a folder that holds more than frames: a batch can load only a whole folder.
  */
-function launchZerene(dir: string, description: string, frames?: string[], cropFrom?: string[]): void {
-  const cfg = new File("~/Library/Preferences/ZereneStacker/zerenstk.launchcmd");
-  cfg.encoding = "UTF-8";
-  let cmd = "";
-  if (cfg.exists && cfg.open("r")) { cmd = cfg.read().replace(/[\r\n]+$/, ""); cfg.close(); }
-  if (cmd === "") { alert("Zerene's launch command file was not found; start Zerene once normally, then retry."); return; }
-  // Optional: stamp the TIFFs' description (IPTC Caption-Abstract + XMP dc:description) first, via exiftool if installed.
-  const tag = describeTiffsCmd(dir, description);
-  // The source frames' crop, put on their TIFFs, is carried by Zerene onto whatever it saves.
-  const crop = cropFrom ? cropTiffsLines(cropFrom, dir).join("\n") + "\n" : "";
-  // An explicit frame list when some of the folder's files must be left out; otherwise the folder.
+function launchZereneOnFrames(dir: string, frames: string[]): void {
+  const cmd = zereneLaunchCmd();
+  if (cmd === "") { return; }
   const quotedFrames: string[] = [];
-  if (frames) { for (let i = 0; i < frames.length; i++) { quotedFrames.push(shq(frames[i])); } }
-  const target = frames ? quotedFrames.join(" ") : shq(dir);
-  const line = "{ " + LOG_SETUP + '; echo "=== $(date) open Zerene on "' + shq(dir) + "; " + crop + tag +
-    cmd + " -noSplashScreen " + target + '; echo "zerene exit status: $?"; }</dev/null >/dev/null 2>&1 &';
+  for (let i = 0; i < frames.length; i++) { quotedFrames.push(shq(frames[i])); }
+  const line = "{ " + LOG_SETUP + '; echo "=== $(date) open Zerene on "' + shq(dir) + "; " +
+    cmd + " -noSplashScreen " + quotedFrames.join(" ") + '; echo "zerene exit status: $?"; }</dev/null >/dev/null 2>&1 &';
   app.system("/bin/sh -c " + shq(line) + " >/dev/null 2>&1 &");
 }
 
@@ -721,7 +875,10 @@ function askExistingFolder(dir: string): string {
   return answer;
 }
 
-/** Selected images -> TIFFs in <folder>/zerene, then open Zerene normally (no batch, no automation). */
+/**
+ * Selected images -> TIFFs in <folder>/zerene, then an interactive DMap in Zerene (dmapInteractiveInZerene), which
+ * leaves Zerene open on the project and saves it as <folder>/zerene-project once Zerene exits.
+ */
 function openSelectionInZerene(): void {
   let sel: any[] = [];
   try { sel = app.document.selections; } catch (e) { sel = []; }
@@ -741,6 +898,7 @@ function openSelectionInZerene(): void {
   if (files.length < 2) { alert("Select at least two image files in Bridge first. Zerene outputs do not count as frames."); return; }
   if (outputs.length > 0) { alert("Skipping Zerene outputs:\n" + outputs.join("\n")); }
   const tiffDir = parent + "/zerene";
+  const projectDir = parent + "/zerene-project";
   // Same as the full automation: last two components of the stack folder, e.g. "2026-11-14/stack-021".
   const pparts = parent.split("/");
   const description = loadSettings().addDescription ? pparts.slice(Math.max(0, pparts.length - 2)).join("/") : "";
@@ -761,7 +919,13 @@ function openSelectionInZerene(): void {
         }
       }
       if (have.length === 0) { alert("No source TIFF files in " + existing.fsName); return; }
-      launchZerene(existing.fsName, "", leftOut > 0 ? have : undefined);
+      if (leftOut > 0) {
+        alert("The zerene folder holds files that are not frames, such as earlier outputs. A batch would load them " +
+          "as frames, so Zerene opens on the frames alone, without a DMap or a saved project.");
+        launchZereneOnFrames(existing.fsName, have);
+        return;
+      }
+      if (clearOldProject(existing.fsName, projectDir)) { dmapInteractiveInZerene(existing.fsName, projectDir); }
       return;
     }
     // Replace: recoverable on purpose, since the folder may hold saved outputs or projects. No rm fallback.
@@ -769,7 +933,10 @@ function openSelectionInZerene(): void {
     if (folderAt(tiffDir).exists) { alert("Could not move this folder to the Trash:\n" + existing.fsName); return; }
   }
 
-  convertToTiffs(files, tiffDir, loadSettings(), function () { launchZerene(tiffDir, description, undefined, files); },
+  if (!clearOldProject(tiffDir, projectDir)) { return; }
+  // The TIFFs get the description and the frames' crop first; Zerene carries both onto whatever it saves.
+  const before = cropTiffsLines(files, tiffDir).concat([describeTiffsCmd(tiffDir, description)]);
+  convertToTiffs(files, tiffDir, loadSettings(), function () { dmapInteractiveInZerene(tiffDir, projectDir, before); },
     function () { removeEmptyDir(tiffDir); });
 }
 
@@ -832,6 +999,111 @@ function addSelectionToZereneFolder(): void {
   }, function () { removeEmptyDir(staging); });
 }
 
+/** File name of a path without its extension. */
+function tifStem(path: string): string { return path.substring(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, ""); }
+
+/** Pixel sizes of files, in order, read with sips. [0, 0] for a file sips cannot read. */
+function pixelSizes(files: string[]): number[][] {
+  const out = Folder.temp.fsName + "/zs-sizes-" + new Date().getTime() + ".txt";
+  const quoted: string[] = [];
+  for (let i = 0; i < files.length; i++) { quoted.push(shq(files[i])); }
+  app.system("for F in " + quoted.join(" ") + '; do /usr/bin/sips -g pixelWidth -g pixelHeight "$F" 2>/dev/null | ' +
+    "/usr/bin/awk '/pixelWidth:/{w=$2} /pixelHeight:/{h=$2} END{print w+0, h+0}'; done > " + shq(out) + " 2>/dev/null");
+  const f = new File(out);
+  let text = "";
+  if (f.open("r")) { text = f.read(); f.close(); }
+  f.remove();
+  const lines = text.split("\n");
+  const sizes: number[][] = [];
+  for (let i = 0; i < files.length; i++) {
+    const parts = i < lines.length ? lines[i].split(" ") : [];
+    sizes.push(parts.length === 2 ? [Number(parts[0]) || 0, Number(parts[1]) || 0] : [0, 0]);
+  }
+  return sizes;
+}
+
+/**
+ * Film scans: the current folder's TIFFs, trimmed to the size of the smallest one (centered), into
+ * <folder>/zerene, so Zerene gets frames of one size. A scanner's auto-crop varies by a few pixels.
+ */
+function trimFolderTiffsToZereneFolder(): void {
+  const dir = app.document.presentationPath;
+  let folder = folderAt(dir);
+  if (!folder.exists) { folder = new Folder(dir); }
+  if (!folder.exists) { alert("The current Bridge view is not a folder on disk:\n" + dir); return; }
+  const files: string[] = [];
+  const all = folder.getFiles();
+  for (let i = 0; i < all.length; i++) {
+    const nm = decodeURI(all[i].name);
+    if (all[i] instanceof File && /\.tiff?$/i.test(nm) && !ZERENE_OUTPUT.test(nm) && nm.charAt(0) !== ".") {
+      files.push(all[i].fsName);
+    }
+  }
+  if (files.length < 2) { alert("Fewer than two TIFF files in " + folder.fsName); return; }
+  // Every output is <stem>.tif, so x.tif and x.tiff would overwrite each other.
+  const stems: { [k: string]: boolean } = {};
+  for (let i = 0; i < files.length; i++) {
+    const k = "k" + tifStem(files[i]).toLowerCase();
+    if (stems[k]) { alert("Two TIFFs share the name " + tifStem(files[i]) + "; rename one and retry."); return; }
+    stems[k] = true;
+  }
+
+  const sizes = pixelSizes(files);
+  let minW = 0, minH = 0, maxW = 0, maxH = 0;
+  const unreadable: string[] = [];
+  const listing: string[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const w = sizes[i][0], h = sizes[i][1];
+    if (w === 0 || h === 0) { unreadable.push(files[i]); continue; }
+    listing.push(decodeURI(new File(files[i]).name) + ": " + w + " x " + h);
+    if (minW === 0 || w < minW) { minW = w; }
+    if (minH === 0 || h < minH) { minH = h; }
+    if (w > maxW) { maxW = w; }
+    if (h > maxH) { maxH = h; }
+  }
+  if (unreadable.length > 0) { alert("Could not read the size of:\n" + unreadable.join("\n")); return; }
+  // Auto-crop differences are a few pixels; anything larger is probably a different frame or orientation.
+  if ((maxW - minW) > minW * 0.02 || (maxH - minH) > minH * 0.02) {
+    if (!confirm("These TIFFs differ in size by more than 2%:\n" + listing.join("\n") +
+      "\n\nTrim them all to " + minW + " x " + minH + " anyway?")) { return; }
+  }
+
+  const zereneDir = folder.fsName + "/zerene";
+  const projectDir = folder.fsName + "/zerene-project";
+  // Both come from an earlier run; Zerene's project save would also stop on an existing name.
+  const old: string[] = [];
+  if (folderAt(zereneDir).exists) { old.push(zereneDir); }
+  if (folderAt(projectDir).exists) { old.push(projectDir); }
+  if (old.length > 0) {
+    if (!confirm("From an earlier run:\n" + old.join("\n") + "\n\nMove to the Trash and start again?")) { return; }
+    for (let i = 0; i < old.length; i++) {
+      app.system("/usr/bin/trash " + shq(old[i]));
+      if (folderAt(old[i]).exists) { alert("Could not move this folder to the Trash:\n" + old[i]); return; }
+    }
+  }
+  if (Number(app.system("/bin/mkdir -p " + shq(zereneDir))) !== 0) { alert("Could not create " + zereneDir); return; }
+
+  // Frames already the common size are copied as they are; only the others go through Photoshop.
+  const toTrim: string[] = [];
+  const copyFailed: string[] = [];
+  for (let i = 0; i < files.length; i++) {
+    if (sizes[i][0] === minW && sizes[i][1] === minH) {
+      if (Number(app.system("/bin/cp -p " + shq(files[i]) + " " + shq(zereneDir + "/" + tifStem(files[i]) + ".tif"))) !== 0) { copyFailed.push(files[i]); }
+    } else {
+      toTrim.push(files[i]);
+    }
+  }
+  if (copyFailed.length > 0) { alert("Could not copy:\n" + copyFailed.join("\n")); }
+  const stack = function (): void {
+    if (countTiffs(zereneDir) < 2) { alert("Fewer than two frames in the zerene folder, so Zerene was not started:\n" + zereneDir); return; }
+    dmapInteractiveInZerene(zereneDir, projectDir);
+  };
+  if (toTrim.length === 0) { stack(); return; }
+  runInPhotoshop("(" + trimToSizeSide.toString() + ")(" + (toTrim as any).toSource() + ", " +
+    (zereneDir as any).toSource() + ", " + minW + ", " + minH + ");", "Trimming", stack,
+    function () { removeEmptyDir(zereneDir); });
+}
+
 if (BridgeTalk.appName === "bridge") {
   // One "Zerene Stacker" submenu under Tools holds all the commands.
   MenuElement.create("menu", "Zerene Stacker", "at the end of Tools", "zereneMenu");
@@ -845,7 +1117,7 @@ if (BridgeTalk.appName === "bridge") {
   item.onSelect = convertFolderAndAutoStack;
   const selItem = MenuElement.create(
     "command",
-    "Selection to TIFF in Zerene Folder + Open Zerene",
+    "Selection to TIFF in Zerene Folder + DMap in Zerene",
     where,
     "zereneOpenSelection"
   );
@@ -857,6 +1129,13 @@ if (BridgeTalk.appName === "bridge") {
     "zereneAddSelection"
   );
   addItem.onSelect = addSelectionToZereneFolder;
+  const trimItem = MenuElement.create(
+    "command",
+    "Trim Folder TIFFs to Common Size + DMap in Zerene",
+    where,
+    "zereneTrimTiffs"
+  );
+  trimItem.onSelect = trimFolderTiffsToZereneFolder;
   const cfgItem = MenuElement.create(
     "command",
     "Settings...",

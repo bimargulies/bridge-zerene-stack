@@ -35,6 +35,7 @@ declare var app: {
   scheduleTask(code: string, delayMs: number, repeat: boolean): number;
 };
 declare function alert(msg: string): void;
+declare function confirm(msg: string): boolean;
 declare class Window { constructor(type: string, title?: string); }
 // Photoshop globals, used only by the function that runs inside Photoshop.
-declare const DialogModes: any, TiffSaveOptions: any, SaveOptions: any, TIFFEncoding: any;
+declare const DialogModes: any, TiffSaveOptions: any, SaveOptions: any, TIFFEncoding: any, Units: any, AnchorPosition: any;
