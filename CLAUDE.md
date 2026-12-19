@@ -3,7 +3,7 @@
 ## Goal
 An Adobe Bridge extension: from the current Bridge folder, convert the images to TIFFs with Photoshop,
 run **Zerene Stacker** (PMax + DMap, 16-bit LZW TIFF) through its Batch API, with the user answering its DMap threshold dialog, save the two
-outputs in the stack folder, and keep Zerene's project as `zerene-project` (so the TIFF folder is kept too). Written in TypeScript. Owner:
+outputs in the stack folder, and keep Zerene's project as `zerene-project` (so the `zerene` TIFF folder is kept too). Written in TypeScript. Owner:
 Benson Margulies. This repo was split out of `~/work/bridge-load-align` (the sibling project that does
 Load Files into Layers + Auto-Align + Auto-Blend inside Photoshop); that repo no longer has any Zerene
 code. The README is written for the Zerene Systems people, so keep it accurate and neutral.
@@ -33,7 +33,8 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
     Reimplements Image Processor's open/save/close, because `Image Processor.jsx` has no headless entry
     point (dialog-driven).
   - `convertFolderAndAutoStack()` (Bridge side): lists `app.document.presentationPath`, filters image
-    extensions, skips Zerene outputs (`ZS` token), creates `<folder>/TIFF-<yyyymmdd-hhmmss>`, sends
+    extensions, skips Zerene outputs (`ZS` token), converts into `<folder>/zerene` (since 2026-12-19; was a
+    unique `TIFF-<stamp>`; an existing one gets Replace / Use as-is / Cancel via `askExistingFolder`), sends
     the conversion to Photoshop, and in `onResult` calls `autoStackInZerene`.
   - `autoStackInZerene(stackDir, tiffDir, stamp)`: writes batch XML + a `/bin/sh` runner into
     `Folder.temp` and starts the runner detached (`... &`). The runner launches Zerene using
@@ -43,7 +44,7 @@ code. The README is written for the Zerene Systems people, so keep it accurate a
     left open on the project), then, once the user quits Zerene, moves
     the `ZS PMax`/`ZS DMap` tifs into the stack folder, posts a notification, and logs to
     `~/Library/Logs/BridgeZereneStack.log`. Since 2026-12-18 the batch uses code 102 and the runner moves the
-    project to `<stack>/zerene-project` (`moveProjectLines`); the TIFF dir is kept (Benson's choice) because the
+    project to `<stack>/zerene-project` (`moveProjectLines`); the zerene dir is kept (Benson's choice) because the
     `.zsj` refers to its source frames by absolute path. Tested: 102 still saves the project with
     `-exitOnBatchScriptCompletion`.
   - `cropFunctionLines()` defines the shell function `zs_crop FRAME TARGET`, which copies a frame's Camera Raw crop

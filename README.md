@@ -14,8 +14,7 @@ All the commands appear under **Tools › Zerene Stacker** in Bridge.
 
 ### Convert Folder to TIFF + Auto-Stack (PMax + DMap)
 
-Converts all the images in the current Bridge folder to TIFF files in a new `TIFF-<timestamp>`
-folder. It leaves out earlier Zerene outputs (files with a `ZS` token in the name). The folder needs
+Converts all the images in the current Bridge folder to TIFF files in a `zerene` subfolder. It leaves out earlier Zerene outputs (files with a `ZS` token in the name). The folder needs
 at least two images. Zerene then runs through its documented
 [Batch API](https://www.zerenesystems.com/cms/stacker/docs/batchapi). It makes the PMax image, then
 shows its usual contrast threshold dialog for the DMap image. Once you set the threshold and click
@@ -39,11 +38,18 @@ opening such a TIFF from Bridge shows the Camera Raw dialog. Shift-double-click 
 Photoshop with the crop applied.
 
 Zerene's project is saved too, as `zerene-project` in the stack folder (see
-[Saved projects](#saved-projects)). The project refers to the TIFFs, so the `TIFF-<timestamp>`
-folder is kept; delete both once you no longer need the project. If stacking fails, the outputs are
-left in the `TIFF-<timestamp>` folder. Only these two outputs are moved: images you save yourself
-from Zerene stay in the `TIFF-<timestamp>` folder. A macOS notification reports the result, and
-Bridge and Photoshop stay usable while Zerene runs.
+[Saved projects](#saved-projects)). The project refers to the TIFFs, so the `zerene` folder is
+kept; delete both once you no longer need the project. If stacking fails, the outputs are left in
+the `zerene` folder. Only these two outputs are moved: images you save yourself from Zerene stay in
+the `zerene` folder. A macOS notification reports the result, and Bridge and Photoshop stay usable
+while Zerene runs.
+
+If the `zerene` folder already exists, you choose one of:
+
+- **Replace** moves it to the Trash and makes fresh TIFFs of the folder's images.
+- **Use as-is** stacks the TIFFs already there. Zerene loads every image in the folder, so if it
+  holds anything besides frames, such as earlier outputs, the command says so and stops.
+- **Cancel** does nothing.
 
 ### Selection to TIFF in Zerene Folder + DMap in Zerene
 
@@ -98,10 +104,10 @@ The project is saved as `zerene-project` (see [Saved projects](#saved-projects))
 ### Saved projects
 
 The three commands that run Zerene each save its project the same way. The batch saves it in the
-TIFF folder, which Zerene names `ZSProject`. When Zerene exits, the project is moved into the folder
+`zerene` folder, as `ZSProject` (Zerene picks that name). When Zerene exits, the project is moved into the folder
 you started from and renamed `zerene-project` (its `.zsj` file too), so it can be reopened later with
 File › Open Project. While Zerene is still open, the project is called `ZSProject`. The project
-refers to its frames by path, so keep the TIFF folder as long as you want the project.
+refers to its frames by path, so keep the `zerene` folder as long as you want the project.
 
 If a `zerene-project` from an earlier run is already there, the command offers to move it to the
 Trash first and stops if you decline.
@@ -161,7 +167,7 @@ Bridge extensions are ExtendScript startup scripts. This one is written in TypeS
 to a single ES5 `.jsx` file.
 
 1. **Collect** the image files in the current Bridge folder, skipping Zerene outputs.
-2. **Convert** them into a new `TIFF-<timestamp>` subfolder. Photoshop receives the work over
+2. **Convert** them into a `zerene` subfolder. Photoshop receives the work over
    BridgeTalk. Its _Image Processor_ has no way to run without its dialog, so the extension does the
    same open, save-as-TIFF and close itself.
 3. **Stack**: write a Zerene batch script (`ZereneStackerBatchScript` XML) and a small shell script

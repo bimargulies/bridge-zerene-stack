@@ -777,7 +777,7 @@ function autoStackInZerene(
     'if [ "$ZST" = 0 ] && [ -n "$P" ] && [ -n "$D" ] && mv "$P" "$D" "$STACK"/; then',
     "  " + notifyCmd("PMax and DMap saved in the stack folder"),
     "else",
-    "  " + notifyCmd("Stacking failed; see the TIFF folder"),
+    "  " + notifyCmd("Stacking failed; see the zerene folder"),
     "fi"
   ]).concat(moveProjectLines(tiffDir, stackDir + "/zerene-project")).concat([
     'echo "=== $(date) done"',
@@ -816,15 +816,34 @@ function convertFolderNow(settings: Settings): void {
     if (f instanceof File && IMAGE_EXT.test(nm) && !ZERENE_OUTPUT.test(nm) && nm.charAt(0) !== ".") { files.push(f.fsName); }
   }
   if (files.length < 2) { alert("Fewer than two image files in " + folder.fsName); return; }
-  // New, uniquely named output folder every run (never reuse one that may hold old files).
-  const d = new Date();
-  const p2 = function (n: number): string { return (n < 10 ? "0" : "") + n; };
-  const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + "-" +
-    p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
-  const tiffDir = folder.fsName + "/TIFF-" + stamp;
-
+  // Names the runner's temporary files.
+  const stamp = String(new Date().getTime());
+  const tiffDir = folder.fsName + "/zerene";
   const stackDir = folder.fsName;
-  if (!clearOldProject(tiffDir, stackDir + "/zerene-project")) { return; }
+  const projectDir = stackDir + "/zerene-project";
+
+  const existing = folderAt(tiffDir);
+  if (existing.exists) {
+    const choice = askExistingFolder(existing.fsName, "the folder's images");
+    if (choice === "cancel") { return; }
+    if (choice === "use") {
+      // The batch loads every image in the folder, so it must hold only frames.
+      const have = existingFrames(existing);
+      if (have.others > 0) {
+        alert("The zerene folder holds files that are not frames, such as earlier outputs, and Zerene would load " +
+          "them as frames. Move them out, or choose Replace.\n" + existing.fsName);
+        return;
+      }
+      if (have.frames.length < 2) { alert("Fewer than two TIFF files in " + existing.fsName); return; }
+      if (!clearOldProject(tiffDir, projectDir)) { return; }
+      autoStackInZerene(stackDir, tiffDir, stamp, settings.addDescription, files);
+      return;
+    }
+    // Replace: recoverable on purpose, since the folder may hold saved outputs or projects. No rm fallback.
+    app.system("/usr/bin/trash " + shq(existing.fsName));
+    if (folderAt(tiffDir).exists) { alert("Could not move this folder to the Trash:\n" + existing.fsName); return; }
+  }
+  if (!clearOldProject(tiffDir, projectDir)) { return; }
   convertToTiffs(files, tiffDir, settings, function () {
     // Partial conversion failures continue, but one frame is not a stack.
     if (countTiffs(tiffDir) < 2) { alert("Fewer than two frames were converted, so nothing was stacked:\n" + tiffDir); return; }
@@ -856,14 +875,31 @@ function launchZereneOnFrames(dir: string, frames: string[]): void {
   app.system("/bin/sh -c " + shq(line) + " >/dev/null 2>&1 &");
 }
 
-/** Ask what to do with an existing zerene folder: "replace", "use", or "cancel". */
-function askExistingFolder(dir: string): string {
+/**
+ * The TIFF frames in an existing zerene folder (earlier Zerene outputs left out), and a count of the other
+ * visible files there, such as those outputs or a JPEG, which Zerene would also load from the folder.
+ */
+function existingFrames(folder: Folder): { frames: string[]; others: number } {
+  const frames: string[] = [];
+  let others = 0;
+  const all = folder.getFiles();
+  for (let i = 0; i < all.length; i++) {
+    const nm = decodeURI(all[i].name);
+    if (all[i] instanceof File && nm.charAt(0) !== ".") {
+      if (/\.tiff?$/i.test(nm) && !ZERENE_OUTPUT.test(nm)) { frames.push(all[i].fsName); } else { others++; }
+    }
+  }
+  return { frames: frames, others: others };
+}
+
+/** Ask what to do with an existing zerene folder: "replace", "use", or "cancel". what: whose fresh TIFFs Replace makes. */
+function askExistingFolder(dir: string, what: string): string {
   const w: any = new Window("dialog", "zerene folder exists");
   w.orientation = "column";
   w.alignChildren = "left";
   w.add("statictext", undefined, "This folder already exists:");
   w.add("statictext", undefined, dir);
-  w.add("statictext", undefined, "Replace moves it to the Trash and makes fresh TIFFs of the selection. Use as-is keeps it.");
+  w.add("statictext", undefined, "Replace moves it to the Trash and makes fresh TIFFs of " + what + ". Use as-is keeps it.");
   const buttons = w.add("group");
   buttons.alignment = "right";
   let answer = "cancel";
@@ -906,22 +942,15 @@ function openSelectionInZerene(): void {
   const description = loadSettings().addDescription ? pparts.slice(Math.max(0, pparts.length - 2)).join("/") : "";
   const existing = folderAt(tiffDir);
   if (existing.exists) {
-    const choice = askExistingFolder(existing.fsName);
+    const choice = askExistingFolder(existing.fsName, "the selection");
     if (choice === "cancel") { return; }
     if (choice === "use") {
       // Earlier Zerene outputs in this folder are results, not frames: leave them out of the project.
       // Anything else visible (a JPEG output, say) also forces an explicit list, or Zerene would load it as a frame.
-      const have: string[] = [];
-      let leftOut = 0;
-      const all = existing.getFiles();
-      for (let i = 0; i < all.length; i++) {
-        const nm = decodeURI(all[i].name);
-        if (all[i] instanceof File && nm.charAt(0) !== ".") {
-          if (/\.tiff?$/i.test(nm) && !ZERENE_OUTPUT.test(nm)) { have.push(all[i].fsName); } else { leftOut++; }
-        }
-      }
+      const found = existingFrames(existing);
+      const have = found.frames;
       if (have.length === 0) { alert("No source TIFF files in " + existing.fsName); return; }
-      if (leftOut > 0) {
+      if (found.others > 0) {
         alert("The zerene folder holds files that are not frames, such as earlier outputs. A batch would load them " +
           "as frames, so Zerene opens on the frames alone, without a DMap or a saved project.");
         launchZereneOnFrames(existing.fsName, have);

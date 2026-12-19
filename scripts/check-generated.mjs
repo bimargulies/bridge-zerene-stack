@@ -48,8 +48,8 @@ vm.runInNewContext(code, sandbox);
 // A deliberately awkward path: spaces, a quote, $ and a backtick must all survive quoting.
 const stack = "/Users/me/It's a $HOME `stack`/stack-001";
 const settings = { dngConverter: "/opt/my tools/conv", dngProfile: "/p/cam era.dcp" };
-sandbox.autoStackInZerene(stack, `${stack}/TIFF-1`, "1", true, [`${stack}/a.dng`, `${stack}/b.dng`]);
-sandbox.startDngConverter([`${stack}/a.dng`, `${stack}/b.dng`], [], `${stack}/TIFF-1`, settings, () => {});
+sandbox.autoStackInZerene(stack, `${stack}/zerene`, "1", true, [`${stack}/a.dng`, `${stack}/b.dng`]);
+sandbox.startDngConverter([`${stack}/a.dng`, `${stack}/b.dng`], [], `${stack}/zerene`, settings, () => {});
 sandbox.launchZereneOnFrames(`${stack}/zerene`, [`${stack}/zerene/a.tif`, `${stack}/zerene/b.tif`]);
 // As Open Selection calls it: crop and description lines before Zerene starts.
 sandbox.dmapInteractiveInZerene(`${stack}/zerene`, `${stack}/zerene-project`,
