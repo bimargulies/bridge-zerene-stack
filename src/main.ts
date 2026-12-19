@@ -717,8 +717,9 @@ function cropTiffsLines(frames: string[], dir: string): string[] {
 }
 
 /**
- * Run a Zerene batch on tiffDir (PMax then DMap, 16-bit LZW TIFFs), wait for it to exit, then
- * move both outputs up into stackDir and the project to <stackDir>/zerene-project. Runs as a detached
+ * Run a Zerene batch on tiffDir (PMax then DMap, 16-bit LZW TIFFs) and leave Zerene open on the project
+ * (-leaveLastBatchProjectOpen, no -exitOnBatchScriptCompletion). Once the user quits Zerene, move both
+ * outputs up into stackDir and the project to <stackDir>/zerene-project. Runs as a detached
  * shell script so Bridge's UI is not blocked. tiffDir is kept: the project refers to its frames there.
  */
 function autoStackInZerene(
@@ -746,7 +747,8 @@ function autoStackInZerene(
     "STACK=" + shq(stackDir),
     "DIR=" + shq(tiffDir),
     // Not -runMinimized: the user must be able to see and answer Zerene's DMap threshold dialog.
-    cmd + " -noSplashScreen -exitOnBatchScriptCompletion -batchScript " + shq(xmlPath) +
+    // Zerene stays open after the batch; everything below waits until the user quits it.
+    cmd + " -noSplashScreen -leaveLastBatchProjectOpen -batchScript " + shq(xmlPath) +
       " </dev/null",
     "ZST=$?",
     'echo "zerene exit status: $ZST"',

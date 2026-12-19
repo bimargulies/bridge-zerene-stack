@@ -19,7 +19,8 @@ folder. It leaves out earlier Zerene outputs (files with a `ZS` token in the nam
 at least two images. Zerene then runs through its documented
 [Batch API](https://www.zerenesystems.com/cms/stacker/docs/batchapi). It makes the PMax image, then
 shows its usual contrast threshold dialog for the DMap image. Once you set the threshold and click
-**OK**, Zerene finishes and exits. The folder ends up with two new files:
+**OK**, Zerene finishes the DMap and stays open with the project loaded, for retouching or further
+stacking. When you quit Zerene, the folder ends up with two new files:
 
 - `<date-time> ZS PMax.tif`
 - `<date-time> ZS DMap.tif`
@@ -40,8 +41,9 @@ Photoshop with the crop applied.
 Zerene's project is saved too, as `zerene-project` in the stack folder (see
 [Saved projects](#saved-projects)). The project refers to the TIFFs, so the `TIFF-<timestamp>`
 folder is kept; delete both once you no longer need the project. If stacking fails, the outputs are
-left in the `TIFF-<timestamp>` folder. A macOS notification reports the result, and Bridge and
-Photoshop stay usable while Zerene runs.
+left in the `TIFF-<timestamp>` folder. Only these two outputs are moved: images you save yourself
+from Zerene stay in the `TIFF-<timestamp>` folder. A macOS notification reports the result, and
+Bridge and Photoshop stay usable while Zerene runs.
 
 ### Selection to TIFF in Zerene Folder + DMap in Zerene
 
@@ -165,9 +167,9 @@ to a single ES5 `.jsx` file.
 3. **Stack**: write a Zerene batch script (`ZereneStackerBatchScript` XML) and a small shell script
    to a temp folder, then run them detached. The shell script launches Zerene with the command saved
    in `~/Library/Preferences/ZereneStacker/zerenstk.launchcmd` plus
-   `-noSplashScreen -exitOnBatchScriptCompletion -batchScript <file>`. Zerene stays visible so that
-   you can answer its DMap contrast threshold dialog.
-4. **Tidy**: when Zerene exits, set the description if enabled, copy the frames' crop (see above),
+   `-noSplashScreen -leaveLastBatchProjectOpen -batchScript <file>`. Zerene stays visible so that
+   you can answer its DMap contrast threshold dialog, and stays open after the batch.
+4. **Tidy**: when you quit Zerene, set the description if enabled, copy the frames' crop (see above),
    move the `ZS PMax` and `ZS DMap` outputs up into the stack folder if Zerene exited cleanly, and
    move the project to `zerene-project`.
 
